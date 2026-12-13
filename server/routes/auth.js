@@ -159,6 +159,7 @@ router.post('/login', async (req, res) => {
         banner_color: user.banner_color || null,
         bio: user.bio || null,
         pronouns: user.pronouns || null,
+        custom_status: user.custom_status || null,
         status: user.status || 'online',
         public_key: user.public_key || null,
         encrypted_private_key: user.encrypted_private_key || null,
@@ -194,7 +195,7 @@ router.get('/me', async (req, res) => {
     // response above) — dashboard.js refreshes currentUser from this
     // endpoint on every app load, so it's the other place the client's
     // cached role can go stale without this.
-    const user = get(db, 'SELECT id, username, email, display_name, avatar, banner, banner_color, bio, pronouns, avatar_decoration, card_decoration, profile_effect, status, public_key, encrypted_private_key, key_salt, key_nonce, encrypted_key_history, key_history_nonce, created_at, role, totp_enabled, tokens_invalid_before FROM users WHERE id = ?', [payload.sub]);
+    const user = get(db, 'SELECT id, username, email, display_name, avatar, banner, banner_color, bio, pronouns, custom_status, avatar_decoration, card_decoration, profile_effect, status, public_key, encrypted_private_key, key_salt, key_nonce, encrypted_key_history, key_history_nonce, created_at, role, totp_enabled, tokens_invalid_before FROM users WHERE id = ?', [payload.sub]);
     if (!user) return res.status(401).json({ error: 'User not found' });
     if (!tokenIsLive(db, payload, user.tokens_invalid_before)) {
       return res.status(401).json({ error: 'Session expired or revoked' });

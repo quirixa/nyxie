@@ -27,6 +27,12 @@
   let ctx = null;
   let isUploading = false;
   let _listenersBound = false;
+  // When the in-place profile editor opens the cropper it passes a callback
+  // here: the cropped image is handed back to the editor instead of being
+  // uploaded, so Cancel in the editor can discard it. Every other caller
+  // (the settings page) leaves this null and keeps the original behaviour.
+  let stagedHandler = null;
+  function confirmLabel() { return stagedHandler ? 'Apply' : 'Crop & Upload'; }
 
   // ─── Helpers ────────────────────────────────────────────
   function clamp(v, min, max) { return Math.min(Math.max(v, min), max); }
@@ -146,7 +152,7 @@
         clearError();
         titleEl.textContent = type === 'avatar' ? 'Crop Avatar' : 'Crop Banner';
         confirmBtn.disabled = false;
-        confirmBtn.textContent = 'Crop & Upload';
+        confirmBtn.textContent = confirmLabel();
         redraw();
       };
       img.src = e.target.result;
@@ -227,6 +233,14 @@
       const blob = await new Promise(resolve => finalCanvas.toBlob(resolve, mimeType, 0.92));
       if (!blob) throw new Error('Failed to create image blob');
 
+      if (stagedHandler) {
+        const handler = stagedHandler;
+        const type = targetType;
+        closeCropper();
+        handler(blob, type);
+        return;
+      }
+
       const formData = new FormData();
       const ext = mimeType === 'image/jpeg' ? 'jpg' : 'png';
       formData.append(targetType === 'avatar' ? 'avatar' : 'banner', blob, `cropped_${targetType}_${Date.now()}.${ext}`);
@@ -270,11 +284,12 @@
     } finally {
       isUploading = false;
       confirmBtn.disabled = false;
-      confirmBtn.textContent = 'Crop & Upload';
+      confirmBtn.textContent = confirmLabel();
     }
   }
 
   function closeCropper() {
+    stagedHandler = null;
     overlay.classList.remove('open');
     imageObj = null;
     isDragging = false;
@@ -317,8 +332,12 @@
   }
 
   // ─── Global exports ────────────────────────────────────
-  window.openAvatarCropper = function(file) {
-    if (file) initCropper(file, 'avatar');
+  // opts.onCropped(blob, type) — optional; see stagedHandler above.
+  window.openAvatarCropper = function(file, opts) {
+    if (!file) return;
+    stagedHandler = (opts && typeof opts.onCropped === 'function') ? opts.onCropped : null;
+    if (confirmBtn) confirmBtn.textContent = confirmLabel();
+    initCropper(file, 'avatar');
   };
   // Canvas cropping flattens animation into a single frame, so animated
   // banners (GIF / animated WebP) are uploaded as-is. CSS background-size:
@@ -378,9 +397,20 @@
     if (typeof loadProfileForm === 'function') loadProfileForm();
   }
 
-  window.openBannerCropper = async function(file) {
+  window.openBannerCropper = async function(file, opts) {
     if (!file) return;
-    if (await isAnimatedImage(file)) return uploadBannerRaw(file);
+    const onCropped = (opts && typeof opts.onCropped === 'function') ? opts.onCropped : null;
+    if (await isAnimatedImage(file)) {
+      if (onCropped) {
+        if (file.size > 10 * 1024 * 1024) { safeToast('Banner must be under 10MB'); return; }
+        onCropped(file, 'banner');
+        document.querySelectorAll('input[type="file"]').forEach(inp => inp.value = '');
+        return;
+      }
+      return uploadBannerRaw(file);
+    }
+    stagedHandler = onCropped;
+    if (confirmBtn) confirmBtn.textContent = confirmLabel();
     initCropper(file, 'banner');
   };
   window.closeCropper = closeCropper;

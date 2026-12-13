@@ -142,6 +142,29 @@ app.use((req, res, next) => {
   next();
 });
 
+// ── Service worker ───────────────────────────────────────────────
+// Served dynamically so its bytes change whenever any public asset changes
+// (the build hash is embedded) — that is what triggers browser updates and
+// cache invalidation. It must never be cached by the HTTP cache itself.
+const { createManifestProvider, renderServiceWorker } = require('./services/assetManifest');
+const getAssetManifest = createManifestProvider(PUBLIC_DIR);
+app.get('/sw.js', (req, res) => {
+  try {
+    const body = renderServiceWorker(PUBLIC_DIR, getAssetManifest());
+    res.setHeader('Content-Type', 'text/javascript; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.setHeader('Service-Worker-Allowed', '/');
+    // The worker itself fetches the public font/CDN files the page uses, so
+    // its own policy has to allow those hosts (the page's policy is unchanged).
+    res.setHeader('Content-Security-Policy',
+      "default-src 'none'; connect-src 'self' https://fonts.googleapis.com https://fonts.gstatic.com https://cdn.jsdelivr.net");
+    res.send(body);
+  } catch (err) {
+    console.error('Service worker build error:', err);
+    res.status(500).type('text/plain').send('Service worker unavailable');
+  }
+});
+
 // ── Body parsing & static files ──────────────────────────────────
 app.use(express.json({ limit: '10mb' }));
 app.use(express.static(PUBLIC_DIR, {

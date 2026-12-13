@@ -210,12 +210,55 @@ function getBadgeIdsForUsers(db, userIds, { includeHidden = false } = {}) {
     sets.get(r.user_id).add(r.badge_id);
   }
 
+  // Badges the OWNER chose to hide from their public profile (user_badge_prefs).
+  // Only applied to the normal, public view: includeHidden is the
+  // administrator view, which always shows real ownership.
+  const ownerHidden = new Map();
+  if (!includeHidden) {
+    for (const r of all(db, `SELECT user_id, badge_id FROM user_badge_prefs WHERE user_id IN (${ph})`, ids)) {
+      if (!ownerHidden.has(r.user_id)) ownerHidden.set(r.user_id, new Set());
+      ownerHidden.get(r.user_id).add(r.badge_id);
+    }
+  }
+
   for (const [uid, set] of sets) {
     let list = [...set];
-    if (!includeHidden) list = list.filter(b => !defs.get(b).hidden);
+    if (!includeHidden) {
+      list = list.filter(b => !defs.get(b).hidden);
+      const mine = ownerHidden.get(uid);
+      if (mine) list = list.filter(b => !mine.has(b));
+    }
     result[uid] = sortByOrder(list);
   }
   return result;
+}
+
+// ── Owner visibility preferences ────────────────────────────────────
+// What the profile editor shows: every badge the user owns that they are
+// allowed to see (internal badges only for admins), and which of those they
+// have hidden from their public profile.
+function getOwnedBadgeState(db, userId, { includeHidden = false } = {}) {
+  const owned = getBadgeIdsForUsers(db, [userId], { includeHidden: true })[userId] || [];
+  const defs = loadDefinitions();
+  const visibleOwned = owned.filter(b => includeHidden || !defs.get(b).hidden);
+  const hiddenByOwner = all(db, 'SELECT badge_id FROM user_badge_prefs WHERE user_id = ?', [userId])
+    .map(r => r.badge_id)
+    .filter(b => visibleOwned.includes(b));
+  return { owned: visibleOwned, hidden: sortByOrder([...new Set(hiddenByOwner)]) };
+}
+
+// Replaces the user's hidden-badge list. Only badges the user actually owns
+// (and may see) can be hidden; anything else is rejected, not ignored.
+function setHiddenBadges(db, userId, badgeIds, { includeHidden = false } = {}) {
+  if (!Array.isArray(badgeIds)) throw new BadgeError(400, 'INVALID', 'hidden_badges must be a list');
+  const { owned } = getOwnedBadgeState(db, userId, { includeHidden });
+  const wanted = [...new Set(badgeIds.map(String))];
+  for (const id of wanted) {
+    if (!owned.includes(id)) throw new BadgeError(400, 'NOT_OWNED', 'You can only hide badges you have');
+  }
+  run(db, 'DELETE FROM user_badge_prefs WHERE user_id = ?', [userId]);
+  for (const id of wanted) run(db, 'INSERT INTO user_badge_prefs (user_id, badge_id) VALUES (?, ?)', [userId, id]);
+  return wanted;
 }
 
 // ── Admin: search / read ────────────────────────────────────────────
@@ -335,6 +378,8 @@ module.exports = {
   listDefinitions,
   listDefinitionsForAdmin,
   getBadgeIdsForUsers,
+  getOwnedBadgeState,
+  setHiddenBadges,
   searchUsers,
   getUserWithBadges,
   grantBadge,

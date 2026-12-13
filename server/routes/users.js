@@ -11,6 +11,8 @@ const { hasBlocked } = require('../services/blocks');
 const { isReservedUsername } = require('../services/reservedUsernames');
 const { STATUSES, effectiveStatus } = require('../services/presence');
 const { assertCanEquip, CosmeticsError } = require('../services/cosmetics');
+const badgeService = require('../services/badges');
+const extras = require('../services/profileExtras');
 
 // ─── Paths ──────────────────────────────────────────────────
 const PROJECT_ROOT = path.resolve(__dirname, '../..'); // because this file is in server/routes/
@@ -81,10 +83,11 @@ router.get('/search', requireAuth, async (req, res) => {
 router.get('/:id', requireAuth, async (req, res) => {
   const db = await getUserDb();
   const user = get(db, `
-    SELECT id, username, display_name, avatar, banner, banner_color, bio, pronouns, avatar_decoration, card_decoration, profile_effect, role, public_key, status, created_at
+    SELECT id, username, display_name, avatar, banner, banner_color, bio, pronouns, custom_status, avatar_decoration, card_decoration, profile_effect, role, public_key, status, created_at
     FROM users WHERE id = ?
   `, [req.params.id]);
   if (!user) return res.status(404).json({ error: 'User not found' });
+  user.connections = extras.getConnections(db, user.id);
   // Only reveal that *I* blocked them, never whether they blocked me —
   // Discord-style, so blocking someone doesn't tip them off.
   user.is_blocked = hasBlocked(db, req.user.id, req.params.id);
@@ -161,7 +164,7 @@ router.delete('/banner', requireAuth, async (req, res) => {
 // ─── UPDATE PROFILE (PATCH /me) ────────────────────────────
 router.patch('/me', requireAuth, async (req, res) => {
   const db = await getUserDb();
-  const { username, email, display_name, bio, pronouns, avatar_decoration, card_decoration, profile_effect, banner_color, public_key, encrypted_private_key, key_salt, key_nonce, current_password, new_password } = req.body;
+  const { username, email, display_name, bio, pronouns, custom_status, connections, hidden_badges, avatar_decoration, card_decoration, profile_effect, banner_color, public_key, encrypted_private_key, key_salt, key_nonce, current_password, new_password } = req.body;
   const userId = req.user.id;
 
   const updates = [];
@@ -218,6 +221,40 @@ router.patch('/me', requireAuth, async (req, res) => {
     if (trimmed.length > 40) return res.status(400).json({ error: 'Pronouns too long (max 40 chars)' });
     updates.push('pronouns = ?');
     params.push(trimmed || null);
+  }
+
+  // Custom status — a one-line free-text status shown on the profile card.
+  // Not to be confused with the presence status (online/idle/dnd/invisible),
+  // which has its own endpoint below.
+  if (custom_status !== undefined) {
+    try {
+      updates.push('custom_status = ?');
+      params.push(extras.cleanCustomStatus(custom_status));
+    } catch (e) {
+      if (e instanceof extras.ProfileExtrasError) return res.status(e.status).json({ error: e.message });
+      throw e;
+    }
+  }
+
+  // Linked accounts and hidden badges are validated up front but written
+  // only after every other field has passed, so a rejected request changes
+  // nothing.
+  let cleanedConnections = null;
+  if (connections !== undefined) {
+    try { cleanedConnections = extras.cleanConnections(connections); }
+    catch (e) {
+      if (e instanceof extras.ProfileExtrasError) return res.status(e.status).json({ error: e.message });
+      throw e;
+    }
+  }
+  let badgePrefsToSet = null;
+  if (hidden_badges !== undefined) {
+    if (!Array.isArray(hidden_badges)) return res.status(400).json({ error: 'hidden_badges must be a list' });
+    const { owned } = badgeService.getOwnedBadgeState(db, userId, { includeHidden: req.user.role === 'ADMIN' });
+    for (const id of hidden_badges) {
+      if (!owned.includes(String(id))) return res.status(400).json({ error: 'You can only hide badges you have' });
+    }
+    badgePrefsToSet = hidden_badges;
   }
 
   // Avatar + card decorations — cosmetic, but NX-gated: a user can only
@@ -362,27 +399,39 @@ router.patch('/me', requireAuth, async (req, res) => {
     }
   }
 
-  if (updates.length === 0) {
+  if (updates.length === 0 && cleanedConnections === null && badgePrefsToSet === null) {
     return res.status(400).json({ error: 'No fields to update' });
   }
 
-  params.push(userId);
-  const sql = `UPDATE users SET ${updates.join(', ')} WHERE id = ?`;
-  run(db, sql, params);
+  if (updates.length) {
+    params.push(userId);
+    const sql = `UPDATE users SET ${updates.join(', ')} WHERE id = ?`;
+    run(db, sql, params);
+  }
+  if (cleanedConnections !== null) extras.setConnections(db, userId, cleanedConnections);
+  if (badgePrefsToSet !== null) badgeService.setHiddenBadges(db, userId, badgePrefsToSet, { includeHidden: req.user.role === 'ADMIN' });
 
-  const updated = get(db, 'SELECT id, username, email, display_name, avatar, banner, banner_color, bio, pronouns, avatar_decoration, card_decoration, profile_effect, role, public_key, encrypted_private_key, key_salt, key_nonce, status FROM users WHERE id = ?', [userId]);
+  const updated = get(db, 'SELECT id, username, email, display_name, avatar, banner, banner_color, bio, pronouns, custom_status, avatar_decoration, card_decoration, profile_effect, role, public_key, encrypted_private_key, key_salt, key_nonce, status FROM users WHERE id = ?', [userId]);
   // Tell every connected client (including this user's other sessions)
   // that this profile's cosmetics changed, so open profile cards update
   // live. Carries only public cosmetic ids — same approach as the
   // 'badges_updated' event in routes/adminBadges.js.
-  if ((avatar_decoration !== undefined || card_decoration !== undefined || profile_effect !== undefined) && typeof req.app.locals.broadcastAll === 'function') {
+  updated.connections = extras.getConnections(db, userId);
+  if ((avatar_decoration !== undefined || card_decoration !== undefined || profile_effect !== undefined || custom_status !== undefined || cleanedConnections !== null) && typeof req.app.locals.broadcastAll === 'function') {
     req.app.locals.broadcastAll({
       type: 'profile_updated',
       user_id: userId,
       avatar_decoration: updated.avatar_decoration || 'none',
       card_decoration: updated.card_decoration || 'none',
       profile_effect: updated.profile_effect ? 1 : 0,
+      custom_status: updated.custom_status || null,
+      connections: updated.connections,
     });
+  }
+  // Badge visibility changed: same id-only event the admin badge routes use,
+  // so every client re-reads through the normal visibility-filtered endpoint.
+  if (badgePrefsToSet !== null && typeof req.app.locals.broadcastAll === 'function') {
+    req.app.locals.broadcastAll({ type: 'badges_updated', user_id: userId });
   }
   res.json({ ok: true, user: updated });
 });

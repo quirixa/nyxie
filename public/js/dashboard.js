@@ -1414,28 +1414,55 @@ function initDashboardView() {
   const _roomMembersCache = new Map();
 
   async function getRoomEncryptionMembers(roomId) {
-    if (_roomMembersCache.has(roomId)) return _roomMembersCache.get(roomId);
-    let members = [];
-    if (currentRoom?.id === roomId && currentRoomMembers.length) {
-      members = currentRoomMembers.slice();
-    } else {
-      const room = dms.find(d => d.id === roomId);
-      if (room?.is_group) {
-        const data = await api('GET', `/groups/${roomId}`);
-        members = data?.group?.members || [];
-      } else if (room?._otherId) {
-        const u = await api('GET', `/users/${room._otherId}`);
-        members = u?.user ? [{ id: u.user.id, username: u.user.username, display_name: u.user.display_name, avatar: u.user.avatar, public_key: u.user.public_key }] : [];
+    // A room/member snapshot can arrive before the public-key fields are
+    // populated (or remain cached from before a contact finished setup).
+    // Reuse it, but hydrate missing keys from the authoritative user endpoint
+    // before encryption instead of failing immediately on an incomplete list.
+    let members = _roomMembersCache.get(roomId) || [];
+    const cachedComplete = members.length && members.every(m => m.id === currentUser.id || !!m.public_key);
+    if (!cachedComplete) {
+      if (!members.length && currentRoom?.id === roomId && currentRoomMembers.length) {
+        members = currentRoomMembers.slice();
+      }
+      if (!members.length) {
+        const room = dms.find(d => d.id === roomId);
+        if (room?.is_group) {
+          const data = await api('GET', `/groups/${encodeURIComponent(roomId)}`);
+          members = data?.group?.members || [];
+        } else if (room?._otherId) {
+          const u = await api('GET', `/users/${encodeURIComponent(room._otherId)}`);
+          members = u?.user ? [{ id: u.user.id, username: u.user.username, display_name: u.user.display_name, avatar: u.user.avatar, public_key: u.user.public_key }] : [];
+        }
       }
     }
+
     const myPublic = localStorage.getItem('nyxie_public_key_' + currentUser.id);
     const normalized = members.map(m => ({ ...m, public_key: m.public_key || null }));
-    if (!normalized.some(m => m.id === currentUser.id)) {
+    if (!normalized.some(m => String(m.id) === String(currentUser.id))) {
       normalized.push({ id: currentUser.id, username: currentUser.username, display_name: currentUser.display_name, public_key: myPublic });
     } else {
-      const mine = normalized.find(m => m.id === currentUser.id);
+      const mine = normalized.find(m => String(m.id) === String(currentUser.id));
       if (mine && !mine.public_key) mine.public_key = myPublic;
     }
+
+    // Fetch missing recipient keys individually. This also repairs stale
+    // WebSocket/group snapshots without trusting client-side cached data.
+    // _keyLookupFailed separates "the server says this person has no key"
+    // (they never finished encryption setup) from "we could not ask" (network
+    // or server error), because the right message to the sender differs.
+    await Promise.all(normalized.filter(m => String(m.id) !== String(currentUser.id) && !m.public_key).map(async m => {
+      m._keyLookupFailed = false;
+      try {
+        const data = await api('GET', `/users/${encodeURIComponent(m.id)}`);
+        if (!data?.user) { m._keyLookupFailed = true; return; }
+        if (data.user.public_key) m.public_key = data.user.public_key;
+        m.username = data.user.username || m.username;
+        m.display_name = data.user.display_name || m.display_name;
+      } catch { m._keyLookupFailed = true; }
+    }));
+
+    // Keep incomplete results briefly reusable, but re-check missing keys on
+    // the next send so a newly registered key is not hidden by a stale cache.
     _roomMembersCache.set(roomId, normalized);
     return normalized;
   }
@@ -1454,7 +1481,11 @@ function initDashboardView() {
     if (!myPriv) throw new Error('Your encryption key is invalid');
     const envelopes = {};
     for (const member of members) {
-      if (!member.public_key) throw new Error(`Encryption key unavailable for ${member.display_name || member.username || 'a group member'}`);
+      if (!member.public_key) {
+        const who = member.display_name || member.username || 'a group member';
+        if (member._keyLookupFailed) throw new Error(`Couldn't check ${who}'s encryption key. Check your connection and try again`);
+        throw new Error(`${who} hasn't set up encryption yet. They need to log in once on an up-to-date Nyxie before you can message them`);
+      }
       if (member.id !== currentUser.id) enforceKeyPin(member);
       const pub = base64ToUint8Array(member.public_key);
       if (!pub) throw new Error('A recipient has an invalid encryption key');
@@ -3542,12 +3573,17 @@ function initDashboardView() {
       applyAvatarDecoration(document.getElementById('user-panel-avatar-decoration'), currentUser.avatar_decoration);
       currentUser.card_decoration = cosmeticId(msg.card_decoration);
       if (msg.profile_effect !== undefined) currentUser.profile_effect = msg.profile_effect ? 1 : 0;
+      if (msg.custom_status !== undefined) currentUser.custom_status = msg.custom_status || null;
+      if (msg.connections !== undefined) currentUser._connections = msg.connections || [];
       try { localStorage.setItem('nyxie_user', JSON.stringify(currentUser)); } catch {}
       const pp = document.getElementById('profile-popout');
-      if (pp && pp.style.display === 'block') {
+      // While the in-place editor is open the card shows the draft, not the
+      // saved profile; it repaints itself when the edit ends.
+      if (pp && pp.style.display === 'block' && !(window.ProfileEditor && ProfileEditor.isEditing())) {
         applyAvatarDecoration(document.getElementById('pp-avatar-decoration'), currentUser.avatar_decoration);
         applyCardDecoration(pp, currentUser.card_decoration);
         applyProfileEffect(pp, currentUser.profile_effect);
+        renderProfileExtras('pp', currentUser.custom_status, currentUser._connections);
       }
     }
     const up = document.getElementById('user-profile-popout');
@@ -3557,6 +3593,9 @@ function initDashboardView() {
       if (msg.profile_effect !== undefined) {
         applyProfileEffect(up, msg.profile_effect);
         up.dataset.profileEffect = msg.profile_effect ? '1' : '0';
+      }
+      if (msg.custom_status !== undefined || msg.connections !== undefined) {
+        renderProfileExtras('up', msg.custom_status, msg.connections);
       }
     }
   }
@@ -3593,6 +3632,7 @@ function initDashboardView() {
     document.getElementById('up-bio-display').style.display = 'none';
     document.getElementById('up-pronouns-display').style.display = 'none';
     document.getElementById('up-badges-display').style.display = 'none';
+    renderProfileExtras('up', null, []);
     applyAvatarDecoration(document.getElementById('up-avatar-decoration'), 'none');
     applyCardDecoration(popout, 'none');
     applyProfileEffect(popout, false);
@@ -3613,6 +3653,7 @@ function initDashboardView() {
       const pronounsEl = document.getElementById('up-pronouns-display');
       if (user.pronouns) { pronounsEl.textContent = user.pronouns; pronounsEl.style.display = 'inline'; } else { pronounsEl.style.display = 'none'; pronounsEl.textContent = ''; }
       renderProfileBadges(document.getElementById('up-badges-display'), user);
+      renderProfileExtras('up', user.custom_status, user.connections);
       Badges.refresh(user.id); // always current when a profile is opened
       // Cosmetic only — the /api/admin/badges endpoints enforce admin server-side.
       document.getElementById('up-manage-badges-btn').style.display = currentUser.role === 'ADMIN' ? '' : 'none';
@@ -4168,6 +4209,7 @@ function initDashboardView() {
     if (up.style.display === 'block') { closeUserProfilePopout(); return; }
     const pp = document.getElementById('profile-popout');
     if (pp.style.display === 'block') {
+      if (window.ProfileEditor && ProfileEditor.isEditing()) { ProfileEditor.onEscape(); return; }
       const sub = document.getElementById('pp-status-submenu');
       if (sub.style.display === 'block') { toggleStatusMenu(); return; }
       toggleProfilePopout();
@@ -4246,7 +4288,27 @@ function initDashboardView() {
   function toggleProfilePopout(event) {
   if (event) event.stopPropagation();
     const pp = document.getElementById('profile-popout');
-    if (pp.style.display === 'block') { pp.style.display = 'none'; pp.classList.remove('pp-open'); return; }
+    if (pp.style.display === 'block') {
+      // In-place editor (profileEditor.js): unsaved edits keep the popout
+      // open (the editor flags the Save/Cancel bar instead); otherwise
+      // closing the popout simply ends edit mode.
+      if (window.ProfileEditor) {
+        if (ProfileEditor.guardClose()) return;
+        ProfileEditor.stop();
+      }
+      pp.style.display = 'none'; pp.classList.remove('pp-open'); return;
+    }
+    fillProfilePopout(pp);
+    pp.style.display = 'block';
+    const selfEffect = pp.querySelector('.profile-effect-host');
+    if (selfEffect) { selfEffect.classList.remove('profile-effect-active'); void selfEffect.offsetWidth; selfEffect.classList.add('profile-effect-active'); }
+    pp.classList.remove('pp-open'); void pp.offsetWidth; pp.classList.add('pp-open');
+    loadOwnProfileExtras();
+  }
+  // Paints the self popout from currentUser. Split out of
+  // toggleProfilePopout so the in-place editor can re-render the same card
+  // after a save without closing and reopening it.
+  function fillProfilePopout(pp) {
     const name = currentUser.display_name || currentUser.username;
     const letter = name[0].toUpperCase();
     const color = hashColor(name);
@@ -4282,10 +4344,37 @@ function initDashboardView() {
     document.getElementById('pp-avatar-status').className = `pp-avatar-status ${pipClass(curStatus)}`;
     document.getElementById('pp-status-submenu').style.display = 'none';
     document.getElementById('pp-status-menu-row').setAttribute('aria-expanded', 'false');
-    pp.style.display = 'block';
-    const selfEffect = pp.querySelector('.profile-effect-host');
-    if (selfEffect) { selfEffect.classList.remove('profile-effect-active'); void selfEffect.offsetWidth; selfEffect.classList.add('profile-effect-active'); }
-    pp.classList.remove('pp-open'); void pp.offsetWidth; pp.classList.add('pp-open');
+    renderProfileExtras('pp', currentUser.custom_status, currentUser._connections);
+  }
+  // Custom status line + linked accounts, for both the self popout (prefix
+  // 'pp') and other people's popout (prefix 'up').
+  function renderProfileExtras(prefix, customStatus, connections) {
+    const statusEl = document.getElementById(prefix + '-custom-status');
+    if (statusEl) {
+      if (customStatus) { statusEl.textContent = customStatus; statusEl.style.display = 'block'; }
+      else { statusEl.textContent = ''; statusEl.style.display = 'none'; }
+    }
+    const connEl = document.getElementById(prefix + '-connections');
+    if (connEl) {
+      const list = (Array.isArray(connections) ? connections : []).filter(c => c && typeof c.url === 'string' && /^https:\/\//.test(c.url));
+      connEl.innerHTML = list.map(c => `<a class="pp-conn" href="${escapeHtml(c.url)}" target="_blank" rel="noopener noreferrer nofollow" title="${escapeHtml(c.label)} (not verified)"><span class="pp-conn-label">${escapeHtml(c.label)}</span><span class="pp-conn-handle">${escapeHtml(c.platform === 'website' ? String(c.handle).replace(/^https:\/\//, '').replace(/\/$/, '') : c.handle)}</span></a>`).join('');
+      connEl.style.display = list.length ? 'flex' : 'none';
+    }
+  }
+  // The self popout only knows what currentUser carries; the custom status
+  // and linked accounts come from the profile endpoint, so fetch them when
+  // the popout opens (stale values stay on screen until it answers).
+  async function loadOwnProfileExtras() {
+    const data = await api('GET', `/users/${currentUser.id}`);
+    if (!data?.user) return;
+    currentUser.custom_status = data.user.custom_status || null;
+    currentUser._connections = data.user.connections || [];
+    const pp = document.getElementById('profile-popout');
+    // Never repaint underneath an edit in progress.
+    if (pp && pp.style.display === 'block' && !(window.ProfileEditor && ProfileEditor.isEditing())) {
+      renderProfileExtras('pp', currentUser.custom_status, currentUser._connections);
+    }
+    if (window.ProfileEditor) ProfileEditor.onExtrasLoaded();
   }
   function copyUserId(id) {
     navigator.clipboard.writeText(id || currentUser.id).then(() => toast('User ID copied!'));
@@ -4525,7 +4614,12 @@ function initDashboardView() {
   document.addEventListener('click', e => {
     if (!document.getElementById('ctx-menu').contains(e.target)) document.getElementById('ctx-menu').style.display = 'none';
     const pp = document.getElementById('profile-popout');
-    if (pp.style.display === 'block' && !pp.contains(e.target) && !document.getElementById('user-panel').contains(e.target)) pp.style.display = 'none';
+    if (pp.style.display === 'block' && !pp.contains(e.target) && !document.getElementById('user-panel').contains(e.target)) {
+      // The editor's own popovers/pickers live outside #profile-popout, and
+      // unsaved edits must not be thrown away by a stray click.
+      if (window.ProfileEditor && ProfileEditor.isEditing()) return;
+      pp.style.display = 'none';
+    }
   });
   function deleteCurrentChat() { if (!currentRoom) return; chatToDelete = currentRoom.id; document.getElementById('delete-chat-modal').style.display = 'flex'; }
   async function confirmDeleteChat() {
@@ -4585,9 +4679,27 @@ function initDashboardView() {
     }
     openRoom(dm.id);
   }
+  // Paints the server rail and friends list from the encrypted per-account
+  // cache while the real requests are still in flight. Cached entries carry
+  // no permissions or presence: they are display-only until the network
+  // answers a moment later and replaces them.
+  async function hydrateFromCache() {
+    if (!window.NyxCache || !NyxCache.supported || !currentUser) return;
+    try {
+      if (!(await NyxCache.useUser(currentUser.id))) return;
+      const cachedServers = await NyxCache.get('servers');
+      if (Array.isArray(cachedServers) && !servers.length) {
+        servers = cachedServers.map(s => ({ id: s.id, name: s.name, icon: s.icon || null, description: '', owner_id: null, my_role: null, my_permissions: 0, is_owner: false }));
+        renderServerRail();
+      }
+      const cachedFriends = await NyxCache.get('friends');
+      if (Array.isArray(cachedFriends) && !friends.length) friends = cachedFriends.map(f => ({ ...f, status: 'offline' }));
+    } catch (e) { console.warn('cache hydrate failed', e); }
+  }
   async function loadFriendsData() {
     const [fRes, rRes, bRes] = await Promise.all([ api('GET', '/friends'), api('GET', '/friends/requests'), api('GET', '/friends/blocked') ]);
     friends = fRes?.friends || [];
+    if (fRes && window.NyxCache) NyxCache.put('friends', friends.map(f => ({ id: f.id, username: f.username, display_name: f.display_name, avatar: f.avatar, avatar_decoration: f.avatar_decoration })));
     blockedUsers = bRes?.blocked || [];
     friendRequests = { incoming: rRes?.incoming || [], outgoing: rRes?.outgoing || [] };
     updateFriendsBadge();
@@ -5047,6 +5159,7 @@ function initDashboardView() {
       document.getElementById('nav-admin').style.display = currentUser.role === 'ADMIN' ? 'flex' : 'none';
       // Same idea for the Developer workspace (DEVELOPER role or ADMIN).
       document.getElementById('nav-developer').style.display = (currentUser.role === 'DEVELOPER' || currentUser.role === 'ADMIN') ? 'flex' : 'none';
+      await hydrateFromCache();
       try { await ensureE2EEKeys(); } catch (e) { console.error('E2EE key setup failed:', e); toast('⚠️ Encryption setup failed — private messages cannot be sent until it works'); }
       connectWS();
       if (typeof initVoiceFeatures === 'function') { try { initVoiceFeatures(); } catch (e) { console.error('Voice feature init failed:', e); } }
@@ -5253,6 +5366,8 @@ function initDashboardView() {
     const data = await api('GET', '/servers');
     if (!data) return;
     servers = data.servers || [];
+    // Only what the rail needs — no permissions — goes into the cache.
+    if (window.NyxCache) NyxCache.put('servers', servers.map(s => ({ id: s.id, name: s.name, icon: s.icon || null })));
     renderServerRail();
   }
 
@@ -6079,6 +6194,19 @@ function initDashboardView() {
   window.openImageLightbox = openImageLightbox;
   window.closeImageLightbox = closeImageLightbox;
   window.logout = logout;
+  // Hooks for profileEditor.js (a separate classic script that cannot see
+  // this function's closure). Everything here is the dashboard's own
+  // existing rendering/sync logic — the editor reuses it, it does not copy it.
+  window.NyxProfileHooks = {
+    hashColor, applyAvatarDecoration, applyCardDecoration, applyProfileEffect,
+    updateAvatarUI, refreshOwnDisplayNameEverywhere, renderDMList, updateUserPanelStatus,
+    fillProfilePopout, renderProfileExtras, syncAvatarDecoration, cosmeticId,
+    refreshBadges: () => { try { Badges.refresh(currentUser.id); } catch (_) {} },
+    refreshOwnCards: () => {
+      const pp = document.getElementById('profile-popout');
+      if (pp && pp.style.display === 'block') fillProfilePopout(pp);
+    },
+  };
   window.destroyDashboardView = destroyDashboardView;
   window.navigateTo = navigateTo;
   window.toggleSidebar = toggleSidebar;

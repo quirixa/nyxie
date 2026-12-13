@@ -406,6 +406,33 @@ async function getUserDb() {
   `);
   db.run('CREATE INDEX IF NOT EXISTS idx_user_badges_badge ON user_badges (badge_id)');
 
+  // ── Profile editor extras ─────────────────────────────────────────
+  // custom_status: a short free-text line shown on the profile card.
+  // user_connections: accounts a user links on their profile. They are
+  //   entered by the user and NOT verified with the other service (there is
+  //   no OAuth integration) — the API always reports verified:false.
+  // user_badge_prefs: badges the OWNER chose to hide from their public
+  //   profile. Ownership itself (user_badges) stays admin-controlled; this
+  //   only controls visibility.
+  try { db.run('ALTER TABLE users ADD COLUMN custom_status TEXT'); } catch (e) {}
+  db.run(`
+    CREATE TABLE IF NOT EXISTS user_connections (
+      user_id TEXT NOT NULL,
+      platform TEXT NOT NULL,
+      handle TEXT NOT NULL,
+      position INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (user_id, platform)
+    )
+  `);
+  db.run(`
+    CREATE TABLE IF NOT EXISTS user_badge_prefs (
+      user_id TEXT NOT NULL,
+      badge_id TEXT NOT NULL,
+      PRIMARY KEY (user_id, badge_id)
+    )
+  `);
+
   // ── Account extras: sessions, 2FA, settings sync, feedback, bots ──
   // `sid` inside a JWT points at a user_sessions row; revoking the row
   // kills that device's token (see middleware/auth.js). Tokens issued

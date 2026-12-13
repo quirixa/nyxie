@@ -41,4 +41,16 @@ router.get('/users', requireAuth, async (req, res) => {
   }
 });
 
+// GET /api/badges/me — what the profile editor needs: every badge you have
+// and which of them you have hidden from your public profile.
+router.get('/me', requireAuth, async (req, res) => {
+  try {
+    const db = await getUserDb();
+    res.json(badges.getOwnedBadgeState(db, req.user.id, { includeHidden: canSeeHidden(req) }));
+  } catch (err) {
+    console.error('Own badge lookup error:', err);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
 module.exports = router;

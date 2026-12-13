@@ -66,4 +66,6 @@ function clearSession() {
   localStorage.removeItem('nyxie_token');
   localStorage.removeItem('nyxie_user');
   localStorage.removeItem('nyxie_status');
+  // Account-specific encrypted cache + its key are removed with the session.
+  if (typeof window !== 'undefined' && window.NyxCache) NyxCache.onLogout();
 }

@@ -58,6 +58,7 @@
 <link rel="stylesheet" href="/css/admin.css">
 <link rel="stylesheet" href="/css/badges.css">
 <link rel="stylesheet" href="/css/cosmetics.css">
+<link rel="stylesheet" href="/css/profileEditor.css">
 <link rel="stylesheet" href="/css/prefs.css">
 <link rel="stylesheet" href="/css/invite.css">
 <link rel="stylesheet" href="/css/serverSettings.css">
@@ -1323,10 +1324,12 @@ __    __  __      __  __    __  ______  ________
                     <span class="pp-tag" id="pp-tag"></span>
                     <span class="pp-pronouns" id="pp-pronouns" style="display:none"></span>
                 </div>
+                <div class="pp-custom-status" id="pp-custom-status" style="display:none"></div>
                 <div class="pp-badges" id="pp-badges" style="display:none"></div>
                 <div class="pp-bio" id="pp-bio" style="display:none"></div>
+                <div class="pp-connections" id="pp-connections" style="display:none"></div>
                 <div class="pp-divider"></div>
-                <button type="button" class="pp-menu-item" onclick="openEditProfileModal()">
+                <button type="button" class="pp-menu-item" id="pp-edit-profile-btn" onclick="ProfileEditor.start()">
                     <span class="pp-menu-icon">
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                             <path d="M12 20h9"/>
@@ -1685,8 +1688,10 @@ __    __  __      __  __    __  ______  ________
                     <span class="up-username" id="up-username-display"></span>
                     <span class="up-pronouns" id="up-pronouns-display" style="display:none"></span>
                 </div>
+                <div class="pp-custom-status" id="up-custom-status" style="display:none"></div>
                 <div class="up-badges" id="up-badges-display" style="display:none"></div>
                 <div class="up-bio" id="up-bio-display" style="display:none"></div>
+                <div class="pp-connections" id="up-connections" style="display:none"></div>
                 <div class="pp-divider"></div>
                 <div class="up-message-box">
                     <input type="text" id="up-message-input" class="up-message-input" placeholder="Message…" autocomplete="off" maxlength="2000" onkeydown="if(event.key==='Enter' && !event.shiftKey){event.preventDefault();sendMessageFromProfile();}" />
@@ -2787,6 +2792,7 @@ __    __  __      __  __    __  ______  ________
 <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"></script>
 
 <script src="/js/utils.js"></script>
+<script src="/js/cache.js"></script>
 <script src="/js/state.js"></script>
 <script src="/js/badges.js"></script>
 <script src="/js/theme.js"></script>
@@ -2806,6 +2812,8 @@ __    __  __      __  __    __  ______  ________
 <script src="/js/voice.js"></script>
 <script src="/js/settings.js"></script>
 <script src="/js/cropper.js"></script>
+<script src="/js/profileEditor.js"></script>
+<script>if (window.NyxCache) NyxCache.registerServiceWorker();</script>
 <script src="/js/app.js"></script>
 
 </body>
