@@ -18,9 +18,31 @@ const { getUserDb, all, get, run } = require('../database/userDb');
 const { ensureWalletTables } = require('../database/walletDb');
 const { toMinorUnits, fromMinorUnits, formatCurrency } = require('./currency');
 
-const PIN_SALT_ROUNDS = 10;
+const PIN_SALT_ROUNDS = 12;
 const MAX_PIN_ATTEMPTS = 5;
-const PIN_LOCKOUT_MS = 15 * 60 * 1000; // 15 minutes
+// Escalating lockout: each time the attempt limit is hit again without a
+// successful entry in between, the wait grows (15 min, 1 h, 6 h, then 24 h).
+// A 4-digit PIN has only 10,000 combinations; at 5 guesses per 15 minutes a
+// patient attacker would still get through it in ~21 days, so the longer
+// waits are what actually make guessing impractical.
+const PIN_LOCKOUT_STEPS_MS = [15 * 60 * 1000, 60 * 60 * 1000, 6 * 60 * 60 * 1000, 24 * 60 * 60 * 1000];
+function lockoutDurationMs(lockCount) {
+  return PIN_LOCKOUT_STEPS_MS[Math.min(lockCount, PIN_LOCKOUT_STEPS_MS.length - 1)];
+}
+
+// Obvious PINs an attacker tries first: repeats, straight runs and a few very
+// common ones.
+const COMMON_PINS = new Set(['1234', '4321', '1212', '2580', '1004', '2000', '6969', '1122', '1313',
+  '123456', '654321', '123123', '112233', '121212', '159753', '000000', '111111', '696969', '102030', '123321']);
+function isWeakPin(pin) {
+  const p = String(pin);
+  if (COMMON_PINS.has(p)) return true;
+  if (/^(\d)\1+$/.test(p)) return true; // 0000, 777777
+  const d = [...p].map(Number);
+  const step = d[1] - d[0];
+  if ((step === 1 || step === -1) && d.every((n, i) => i === 0 || n - d[i - 1] === step)) return true; // 2345, 9876
+  return false;
+}
 
 // Configurable fraud/abuse limits (section 32) — env-overridable.
 const LIMITS = {
@@ -122,16 +144,19 @@ function walletSummary(db, wallet) {
 // ── Recipient resolution ────────────────────────────────────────────
 // Accepts a username (with or without leading @), a wallet id
 // (NX-XXXX-XXXX-XXXX), or (in future) a phone number.
-function resolveRecipientWallet(db, identifier) {
-  if (!identifier || typeof identifier !== 'string') return null;
+// `create: false` is for read-only lookups (the send-flow preview): merely
+// looking someone up must not write wallet rows into the database.
+function resolveRecipientWallet(db, identifier, { create = true } = {}) {
+  if (!identifier || typeof identifier !== 'string' || identifier.length > 64) return null;
   const trimmed = identifier.trim();
   if (/^NX-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$/i.test(trimmed)) {
     return getWalletByWalletId(db, trimmed.toUpperCase());
   }
   const username = trimmed.replace(/^@/, '');
-  const user = get(db, 'SELECT id FROM users WHERE username = ?', [username]);
+  const user = get(db, 'SELECT id FROM users WHERE username = ?', [username])
+    || get(db, 'SELECT id FROM users WHERE LOWER(username) = LOWER(?)', [username]);
   if (!user) return null;
-  return getOrCreateWallet(db, user.id);
+  return create ? getOrCreateWallet(db, user.id) : getWalletByUserId(db, user.id);
 }
 
 // ── PIN management ──────────────────────────────────────────────────
@@ -139,55 +164,95 @@ function pinRecord(db, walletDbId) {
   return get(db, 'SELECT * FROM wallet_pins WHERE wallet_id = ?', [walletDbId]);
 }
 
-async function setPin(db, walletDbId, pin) {
-  if (!/^\d{4,6}$/.test(String(pin))) {
+async function setPin(db, walletDbId, pin, { userId } = {}) {
+  if ((typeof pin !== 'string' && typeof pin !== 'number') || !/^\d{4,6}$/.test(String(pin))) {
     throw new WalletError('INVALID_PIN', 'PIN must be 4-6 digits');
+  }
+  if (isWeakPin(pin)) {
+    throw new WalletError('WEAK_PIN', 'That PIN is too easy to guess (repeats, straight runs and very common PINs are not allowed). Pick another.');
   }
   const hash = await bcrypt.hash(String(pin), PIN_SALT_ROUNDS);
   const now = Date.now();
   const existing = pinRecord(db, walletDbId);
   if (existing) {
-    run(db, `UPDATE wallet_pins SET pin_hash = ?, fail_count = 0, locked_until = NULL, updated_at = ? WHERE wallet_id = ?`,
+    run(db, `UPDATE wallet_pins SET pin_hash = ?, fail_count = 0, locked_until = NULL, lock_count = 0, updated_at = ? WHERE wallet_id = ?`,
       [hash, now, walletDbId]);
   } else {
-    run(db, `INSERT INTO wallet_pins (wallet_id, pin_hash, fail_count, locked_until, created_at, updated_at)
-              VALUES (?, ?, 0, NULL, ?, ?)`, [walletDbId, hash, now, now]);
+    run(db, `INSERT INTO wallet_pins (wallet_id, pin_hash, fail_count, locked_until, lock_count, created_at, updated_at)
+              VALUES (?, ?, 0, NULL, 0, ?, ?)`, [walletDbId, hash, now, now]);
   }
+  audit(db, userId || null, existing ? 'WALLET_PIN_CHANGED' : 'WALLET_PIN_SET', String(walletDbId), null);
 }
 
-// Verifies a PIN with rate limiting. Throws WalletError on any failure
-// (wrong PIN, locked out, no PIN set). The bcrypt compare happens
-// *before* any balance mutation ever starts (see concurrency note above).
-async function verifyPin(db, walletDbId, pin) {
+// Milliseconds left on a PIN lockout (0 if not locked). Used by the status call.
+function pinLockRemainingMs(record) {
+  if (!record || !record.locked_until) return 0;
+  return Math.max(0, record.locked_until - Date.now());
+}
+
+// Verifies a PIN with brute-force protection. Throws WalletError on any
+// failure (wrong PIN, locked out, no PIN set).
+//
+// RACE-SAFE: the attempt is counted and saved first, in the same synchronous
+// step that checks the lock, and only THEN do we await the slow bcrypt
+// compare. The old version read the counter, awaited bcrypt, then wrote the
+// new count — so firing many requests in parallel let every one of them read
+// the same low counter and the limit was never reached. Reserving the attempt
+// up front means N parallel guesses still consume N attempts.
+async function verifyPin(db, walletDbId, pin, { userId, purpose } = {}) {
   const record = pinRecord(db, walletDbId);
-  if (!record) throw new WalletError('PIN_NOT_SET', 'Set a wallet PIN before sending money');
+  if (!record) {
+    throw new WalletError('PIN_NOT_SET', purpose || 'Set a wallet PIN before sending money');
+  }
 
   const now = Date.now();
   if (record.locked_until && record.locked_until > now) {
     const mins = Math.ceil((record.locked_until - now) / 60000);
-    throw new WalletError('PIN_LOCKED', `Too many incorrect PIN attempts. Try again in ${mins} minute(s).`, 429);
+    const when = mins >= 120 ? `${Math.ceil(mins / 60)} hour(s)` : `${mins} minute(s)`;
+    const err = new WalletError('PIN_LOCKED', `Too many incorrect PIN attempts. Try again in ${when}, or reset your PIN with your account password.`, 429);
+    err.retryAfterMs = record.locked_until - now;
+    throw err;
   }
 
-  const ok = await bcrypt.compare(String(pin || ''), record.pin_hash);
+  // Reserve this attempt (synchronous: no await between the read and the write).
+  const used = record.fail_count + 1;
+  const hitLimit = used >= MAX_PIN_ATTEMPTS;
+  const lockCount = record.lock_count || 0;
+  const lockedUntil = hitLimit ? now + lockoutDurationMs(lockCount) : null;
+  run(db, 'UPDATE wallet_pins SET fail_count = ?, locked_until = ?, lock_count = ?, updated_at = ? WHERE wallet_id = ?',
+    [hitLimit ? 0 : used, lockedUntil, hitLimit ? lockCount + 1 : lockCount, now, walletDbId]);
+
+  const typed = (typeof pin === 'string' || typeof pin === 'number') ? String(pin) : '';
+  const ok = /^\d{4,6}$/.test(typed) && await bcrypt.compare(typed, record.pin_hash);
+
   if (!ok) {
-    const failCount = record.fail_count + 1;
-    const lockedUntil = failCount >= MAX_PIN_ATTEMPTS ? now + PIN_LOCKOUT_MS : null;
-    run(db, 'UPDATE wallet_pins SET fail_count = ?, locked_until = ?, updated_at = ? WHERE wallet_id = ?',
-      [failCount >= MAX_PIN_ATTEMPTS ? 0 : failCount, lockedUntil, now, walletDbId]);
-    throw new WalletError('INCORRECT_PIN', 'Incorrect PIN');
+    if (hitLimit) audit(db, userId || null, 'WALLET_PIN_LOCKED', String(walletDbId), { lockMs: lockoutDurationMs(lockCount) });
+    const left = Math.max(0, MAX_PIN_ATTEMPTS - used);
+    const err = new WalletError('INCORRECT_PIN',
+      hitLimit ? 'Incorrect PIN. Too many attempts, so your wallet PIN is now locked.' : `Incorrect PIN. ${left} attempt${left === 1 ? '' : 's'} left.`,
+      hitLimit ? 429 : 400);
+    err.attemptsLeft = left;
+    throw err;
   }
-  if (record.fail_count !== 0) {
-    run(db, 'UPDATE wallet_pins SET fail_count = 0, locked_until = NULL, updated_at = ? WHERE wallet_id = ?', [now, walletDbId]);
-  }
+
+  // Correct: clear the counters.
+  run(db, 'UPDATE wallet_pins SET fail_count = 0, locked_until = NULL, lock_count = 0, updated_at = ? WHERE wallet_id = ?', [Date.now(), walletDbId]);
 }
 
 // ── Idempotency ──────────────────────────────────────────────────────
-// If a transaction already exists for this idempotency key, return it
-// instead of creating a new one. Callers pass a per-operation-type key
-// so the same raw UUID reused across different endpoints doesn't collide.
-function findByIdempotencyKey(db, idempotencyKey) {
-  if (!idempotencyKey) return null;
-  return get(db, 'SELECT * FROM wallet_transactions WHERE idempotency_key = ?', [idempotencyKey]);
+// A retried request (double-click, flaky network) must not move money twice.
+// Keys are SCOPED to the sending wallet: the stored key is "<walletId>:<key>",
+// so one user can never read, collide with, or replay another user's
+// transaction by sending the same key. A replay must also carry the same
+// recipient and amount, otherwise it is rejected instead of silently
+// returning a different payment.
+function scopedKey(senderWalletDbId, idempotencyKey) {
+  return idempotencyKey ? `${senderWalletDbId}:${String(idempotencyKey).slice(0, 100)}` : null;
+}
+function findByIdempotencyKey(db, senderWalletDbId, idempotencyKey) {
+  const k = scopedKey(senderWalletDbId, idempotencyKey);
+  if (!k) return null;
+  return get(db, 'SELECT * FROM wallet_transactions WHERE idempotency_key = ?', [k]);
 }
 
 // ── Rate limiting / fraud checks (section 32) ───────────────────────
@@ -277,35 +342,72 @@ function writeTransaction(db, params) {
 
 // ── Transfer (send money) — section 5 ───────────────────────────────
 // amount is already validated/converted to integer subunits by the caller.
+function cleanNote(note) {
+  if (note == null) return null;
+  // Strip control / zero-width / bidi-override characters (log-injection and
+  // lookalike-text tricks); keep ordinary text and emoji.
+  const t = String(note).replace(/[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, '').trim().slice(0, 200);
+  return t || null;
+}
+
 async function transfer(db, { senderUserId, recipientIdentifier, amountSubunits, note, pin, idempotencyKey }) {
   ensureWalletTables(db);
-
-  const existing = findByIdempotencyKey(db, idempotencyKey);
-  if (existing) return existing;
 
   if (!Number.isInteger(amountSubunits) || amountSubunits <= 0) {
     throw new WalletError('INVALID_AMOUNT', 'Invalid amount');
   }
 
   const senderWallet = getOrCreateWallet(db, senderUserId);
+  const recipientWallet = resolveRecipientWallet(db, recipientIdentifier);
+
+  // Idempotent replay: return the original result, but only for the SAME
+  // payment. A reused key with a different recipient/amount is a client bug
+  // (or an attack) and must not return or hide a different transaction.
+  const replay = (tx) => {
+    const sameRecipient = recipientWallet && tx.receiver_wallet_id === recipientWallet.id;
+    if (!sameRecipient || tx.amount !== amountSubunits) {
+      throw new WalletError('IDEMPOTENCY_MISMATCH', 'This Idempotency-Key was already used for a different payment. Start a new payment.', 409);
+    }
+    return tx;
+  };
+  const existing = findByIdempotencyKey(db, senderWallet.id, idempotencyKey);
+  if (existing) return replay(existing);
+
   if (senderWallet.status !== 'ACTIVE') {
     throw new WalletError('WALLET_FROZEN', 'Your wallet is frozen and cannot send money');
   }
 
-  const recipientWallet = resolveRecipientWallet(db, recipientIdentifier);
   if (!recipientWallet) throw new WalletError('RECIPIENT_NOT_FOUND', 'Recipient not found');
   if (recipientWallet.user_id === senderUserId) {
     throw new WalletError('SELF_TRANSFER', 'You cannot send money to yourself');
   }
+  // Don't send to closed accounts, and respect blocks (a block also stops the
+  // blocked person from pushing payments + notes at someone).
+  const recipientUser = get(db, 'SELECT id, disabled FROM users WHERE id = ?', [recipientWallet.user_id]);
+  if (!recipientUser || recipientUser.disabled) throw new WalletError('RECIPIENT_NOT_FOUND', 'Recipient not found');
+  if (recipientWallet.status === 'SUSPENDED') throw new WalletError('RECIPIENT_UNAVAILABLE', 'This wallet cannot receive money right now');
+  let blocked = false;
+  try { blocked = !!require('./blocks').isBlocked(db, senderUserId, recipientWallet.user_id); } catch (e) { /* blocks table unavailable: don't fail payments over it */ }
+  if (blocked) throw new WalletError('RECIPIENT_NOT_FOUND', 'Recipient not found');
 
   // Async step (bcrypt) happens before any balance check/mutation.
-  await verifyPin(db, senderWallet.id, pin);
+  await verifyPin(db, senderWallet.id, pin, { userId: senderUserId });
 
-  // From here on: synchronous only, no awaits, until the transaction
-  // is committed — see concurrency note at the top of this file.
+  // ── From here on: synchronous only, no awaits, until committed ──────
+  // Re-check for a duplicate that finished while we were waiting on bcrypt
+  // (two identical requests in flight): hand back the first result instead of
+  // failing on the unique index.
+  const raced = findByIdempotencyKey(db, senderWallet.id, idempotencyKey);
+  if (raced) return replay(raced);
+
+  // The wallet could have been frozen/suspended while we awaited.
+  const freshSender = get(db, 'SELECT * FROM wallets WHERE id = ?', [senderWallet.id]);
+  if (freshSender.status !== 'ACTIVE') {
+    throw new WalletError('WALLET_FROZEN', 'Your wallet is frozen and cannot send money');
+  }
+
   checkRateLimits(db, senderWallet.id, amountSubunits);
 
-  const freshSender = get(db, 'SELECT * FROM wallets WHERE id = ?', [senderWallet.id]);
   if (freshSender.balance < amountSubunits) {
     throw new WalletError('INSUFFICIENT_BALANCE', 'Insufficient balance');
   }
@@ -316,9 +418,9 @@ async function transfer(db, { senderUserId, recipientIdentifier, amountSubunits,
     senderWalletDbId: senderWallet.id,
     receiverWalletDbId: recipientWallet.id,
     amount: amountSubunits,
-    description: note || null,
+    description: cleanNote(note),
     metadata: { senderWalletId: senderWallet.wallet_id, receiverWalletId: recipientWallet.wallet_id },
-    idempotencyKey,
+    idempotencyKey: scopedKey(senderWallet.id, idempotencyKey),
     legs: [
       { walletDbId: senderWallet.id, amount: amountSubunits, direction: 'DEBIT' },
       { walletDbId: recipientWallet.id, amount: amountSubunits, direction: 'CREDIT' },
@@ -518,6 +620,8 @@ module.exports = {
   resolveRecipientWallet,
   setPin,
   verifyPin,
+  isWeakPin,
+  pinLockRemainingMs,
   pinRecord,
   findByIdempotencyKey,
   writeTransaction,

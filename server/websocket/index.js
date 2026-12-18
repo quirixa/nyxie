@@ -1,5 +1,6 @@
 const WebSocket = require('ws');
 const { verifyToken } = require('../services/jwt');
+const { redeemWsTicket } = require('../services/wsTickets');
 const { tokenIsLive } = require('../middleware/auth');
 const { getUserDb, get, run, all } = require('../database/userDb');
 const { isBlocked } = require('../services/blocks');
@@ -327,30 +328,94 @@ async function cleanupClient(ws) {
   broadcastPresenceToFriends(meta.userId, 'offline', meta.display_name, meta.avatar);
 }
 
+// Browsers always send Origin on a WebSocket handshake. Refuse sockets opened
+// by pages from other sites; non-browser clients (no Origin) are still gated by
+// the token/ticket. Extra origins can be listed in ALLOWED_ORIGINS (comma-separated).
+function originAllowed(req) {
+  const origin = req.headers.origin;
+  if (!origin) return true;
+  try {
+    const o = new URL(origin);
+    if (o.host === req.headers.host) return true;
+    const extra = (process.env.ALLOWED_ORIGINS || '').split(',').map(x => x.trim()).filter(Boolean);
+    return extra.includes(o.origin);
+  } catch (_) {
+    return false;
+  }
+}
+
+const MAX_SOCKETS_PER_USER = 10;
+const WS_MAX_PAYLOAD = 128 * 1024; // call SDP/ICE are the largest legitimate frames
+const WS_ALLOW_TOKEN_QUERY = process.env.WS_ALLOW_TOKEN_QUERY !== 'false';
+
 function setupWebSocket(server) {
-  const wss = new WebSocket.Server({ server, path: '/ws' });
+  const wss = new WebSocket.Server({
+    server,
+    path: '/ws',
+    maxPayload: WS_MAX_PAYLOAD, // ws defaults to 100 MiB
+    verifyClient: (info) => originAllowed(info.req),
+  });
+
+  // Drop half-open connections (laptop lid closed, network gone) so they don't
+  // pile up and keep users looking "online".
+  const heartbeat = setInterval(() => {
+    for (const client of wss.clients) {
+      if (client.__alive === false) { try { client.terminate(); } catch (_) {} continue; }
+      client.__alive = false;
+      try { client.ping(); } catch (_) {}
+    }
+  }, 30 * 1000);
+  if (heartbeat.unref) heartbeat.unref();
+  wss.on('close', () => clearInterval(heartbeat));
 
   wss.on('connection', async (ws, req) => {
+    // Attach these FIRST: an 'error' event with no listener (e.g. an oversized
+    // frame) would otherwise throw and crash the process, and a socket that
+    // closes during the awaits below must not be registered afterwards.
+    let closedEarly = false;
+    ws.__alive = true;
+    ws.on('pong', () => { ws.__alive = true; });
+    ws.on('error', () => { closedEarly = true; cleanupClient(ws).catch(() => {}); });
+    ws.on('close', () => { closedEarly = true; cleanupClient(ws).catch(() => {}); });
+
     const url = new URL(req.url, 'http://localhost');
+    const ticket = url.searchParams.get('ticket');
     const token = url.searchParams.get('token');
-    if (!token) {
+    if (!ticket && !(token && WS_ALLOW_TOKEN_QUERY)) {
       ws.send(JSON.stringify({ type: 'error', message: 'No token' }));
       ws.close(4001);
       return;
     }
     let payload;
-    try {
-      payload = verifyToken(token);
-    } catch {
-      ws.send(JSON.stringify({ type: 'error', message: 'Invalid token' }));
-      ws.close(4001);
-      return;
+    if (ticket) {
+      const t = redeemWsTicket(ticket);
+      if (!t) {
+        ws.send(JSON.stringify({ type: 'error', message: 'Invalid token' }));
+        ws.close(4001);
+        return;
+      }
+      payload = { sub: t.userId, sid: t.sid || undefined, iat: Math.floor(Date.now() / 1000) };
+    } else {
+      try {
+        payload = verifyToken(token);
+      } catch {
+        ws.send(JSON.stringify({ type: 'error', message: 'Invalid token' }));
+        ws.close(4001);
+        return;
+      }
     }
 
     const db = await getUserDb();
     const user = get(db, 'SELECT id, username, display_name, avatar, status, tokens_invalid_before FROM users WHERE id = ?', [payload.sub]);
     if (!user || !tokenIsLive(db, payload, user.tokens_invalid_before)) {
       ws.close(4001);
+      return;
+    }
+    if (closedEarly) return;
+    const existingConns = userConnections.get(user.id);
+    if (existingConns && existingConns.size >= MAX_SOCKETS_PER_USER) {
+      try { ws.send(JSON.stringify({ type: 'error', message: 'Too many connections' })); } catch (_) {}
+      ws.close(4008);
       return;
     }
 
@@ -382,9 +447,15 @@ function setupWebSocket(server) {
 
     ws.send(JSON.stringify({ type: 'connected', user: { id: user.id, username: user.username, display_name: user.display_name, avatar: user.avatar, status: rawStatus } }));
 
-    ws.on('message', async (raw) => {
+    // Any throw inside a handler (bad field types, DB hiccup) must end that one
+    // message, never the process.
+    ws.on('message', (raw) => {
+      handleMessage(raw).catch(err => console.error('WebSocket handler error:', err && err.message ? err.message : err));
+    });
+    const handleMessage = async (raw) => {
       let msg;
       try { msg = JSON.parse(raw); } catch { return; }
+      if (!msg || typeof msg !== 'object' || typeof msg.type !== 'string') return;
       const meta = clientMeta.get(ws);
       if (!meta) return;
 
@@ -603,10 +674,7 @@ function setupWebSocket(server) {
           break;
         }
       }
-    });
-
-    ws.on('close', () => cleanupClient(ws));
-    ws.on('error', () => cleanupClient(ws));
+    };
   });
 
   return { wss, broadcast, broadcastToUser, broadcastAll, revalidateRooms, revalidateServerRooms, closeRoom };

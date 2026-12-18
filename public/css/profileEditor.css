@@ -475,3 +475,7 @@ a.pp-conn:hover { border-color: var(--accent); }
 #profile-popout.pp-editing .pe-nav-item[data-pe]:hover,
 #profile-popout.pp-editing .pe-nav-item[data-pe]:focus-visible { outline: none; }
 #profile-popout.pp-editing .pe-nav-item[data-pe]:focus-visible { box-shadow: 0 0 0 2px var(--accent) inset; }
+
+/* The stats / wallet rows are read-only extras: hide them while editing. */
+#profile-popout.pp-editing .pp-stats,
+#profile-popout.pp-editing .pp-wallet-row { display: none !important; }

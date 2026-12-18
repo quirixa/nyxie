@@ -193,6 +193,8 @@ function mpOpenPurchaseModal(listingId) {
   document.getElementById('mp-purchase-qty').textContent = '1';
   document.getElementById('mp-purchase-total').textContent = l.priceNx + ' NX';
   document.getElementById('mp-purchase-error').textContent = '';
+  const pinEl = document.getElementById('mp-purchase-pin');
+  if (pinEl) pinEl.value = '';
   document.getElementById('mp-purchase-modal').style.display = 'flex';
 }
 
@@ -200,9 +202,12 @@ async function mpConfirmPurchase() {
   const btn = document.getElementById('mp-purchase-confirm-btn');
   const errEl = document.getElementById('mp-purchase-error');
   errEl.textContent = '';
+  const pin = ((document.getElementById('mp-purchase-pin') || {}).value || '').trim();
+  if (!/^\d{4,6}$/.test(pin)) { errEl.textContent = 'Enter your 4\u20136 digit wallet PIN to confirm'; return; }
   btn.disabled = true;
   try {
-    const data = await marketplaceApi('POST', `/listings/${_mpPurchaseListingId}/purchase`, { quantity: 1 });
+    const data = await marketplaceApi('POST', `/listings/${_mpPurchaseListingId}/purchase`, { quantity: 1, pin });
+    const pe = document.getElementById('mp-purchase-pin'); if (pe) pe.value = '';
     mpCloseModal('mp-purchase-modal');
     toast('Purchase complete — funds are held in escrow until you confirm delivery.');
     mpOpenOrder(data.order.id);

@@ -7,10 +7,21 @@ const { signToken, verifyToken } = require('../services/jwt');
 const { isReservedUsername } = require('../services/reservedUsernames');
 const { STATUSES } = require('../services/presence');
 const { createSession } = require('../services/sessions');
-const { tokenIsLive } = require('../middleware/auth');
+const { tokenIsLive, requireAuth } = require('../middleware/auth');
+const { issueWsTicket } = require('../services/wsTickets');
 const totp = require('../services/totp');
 
-const SALT_ROUNDS = 10;
+// New hashes use cost 12 (existing cost-10 hashes keep working and are
+// verified by bcrypt.compare regardless of their embedded cost).
+const SALT_ROUNDS = 12;
+// bcrypt only uses the first 72 bytes and a huge password is a cheap way to
+// burn CPU, so cap what we accept.
+const MAX_PASSWORD_LEN = 128;
+// A real bcrypt hash of a throwaway value. Compared against when the account
+// doesn't exist so "unknown user" and "wrong password" take the same time.
+const DUMMY_HASH = bcrypt.hashSync('nyxie-timing-equalizer', SALT_ROUNDS);
+
+const isStr = v => typeof v === 'string';
 
 function isValidEmail(email) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
@@ -23,6 +34,9 @@ router.post('/register', async (req, res) => {
 
     if (!username || !email || !password) {
       return res.status(400).json({ error: 'username, email and password are required' });
+    }
+    if (!isStr(username) || !isStr(email) || !isStr(password) || (display_name != null && !isStr(display_name))) {
+      return res.status(400).json({ error: 'Invalid request' });
     }
 
     const trimmedUsername = username.trim();
@@ -41,10 +55,14 @@ router.post('/register', async (req, res) => {
     if (password.length < 8) {
       return res.status(400).json({ error: 'Password must be at least 8 characters' });
     }
+    if (password.length > MAX_PASSWORD_LEN) {
+      return res.status(400).json({ error: `Password must be ${MAX_PASSWORD_LEN} characters or fewer` });
+    }
 
-    const displayName = display_name?.trim() || trimmedUsername;
+    const displayName = (display_name?.trim() || trimmedUsername).slice(0, 40);
 
-    const existingUser = get(db, 'SELECT id FROM users WHERE username = ?', [trimmedUsername]);
+    // Case-insensitive: "Alice" and "alice" must not be two accounts.
+    const existingUser = get(db, 'SELECT id FROM users WHERE LOWER(username) = LOWER(?)', [trimmedUsername]);
     if (existingUser) return res.status(409).json({ error: 'Username already taken' });
     const existingEmail = get(db, 'SELECT id FROM users WHERE email = ?', [trimmedEmail]);
     if (existingEmail) return res.status(409).json({ error: 'Email already registered' });
@@ -94,29 +112,34 @@ router.post('/login', async (req, res) => {
     if ((!username && !email) || !password) {
       return res.status(400).json({ error: 'username/email and password are required' });
     }
+    if ((username != null && !isStr(username)) || (email != null && !isStr(email)) || !isStr(password) || password.length > MAX_PASSWORD_LEN) {
+      return res.status(400).json({ error: 'Invalid credentials' });
+    }
 
     let user;
     if (username) {
-      user = get(db, 'SELECT * FROM users WHERE username = ?', [username.trim()]);
+      // Exact match first (fast, uses the unique index), then case-insensitive.
+      user = get(db, 'SELECT * FROM users WHERE username = ?', [username.trim()])
+        || get(db, 'SELECT * FROM users WHERE LOWER(username) = LOWER(?)', [username.trim()]);
     } else if (email) {
       user = get(db, 'SELECT * FROM users WHERE email = ?', [email.trim().toLowerCase()]);
     }
 
-    if (!user) {
+    // Always run one bcrypt compare, found or not, so response time doesn't
+    // reveal whether the account exists.
+    const match = await bcrypt.compare(password, user ? user.password_hash : DUMMY_HASH);
+    if (!user || !match) {
       return res.status(401).json({ error: 'Invalid credentials' });
     }
 
-    const match = await bcrypt.compare(password, user.password_hash);
-    if (!match) {
-      return res.status(401).json({ error: 'Invalid credentials' });
-    }
-
+    // A disabled account is only reactivated AFTER every credential check
+    // (password and, if enabled, the second factor) has passed — see below.
+    let reactivating = false;
     if (user.disabled) {
       if (!req.body.reactivate) {
         return res.status(403).json({ error: 'Account disabled', disabled: true });
       }
-      run(db, 'UPDATE users SET disabled = 0 WHERE id = ?', [user.id]);
-      user.disabled = 0;
+      reactivating = true;
     }
 
     // Two-factor: password was correct, so ask for the second factor.
@@ -130,7 +153,7 @@ router.post('/login', async (req, res) => {
         return res.status(429).json({ error: 'Too many wrong codes. Try again in a few minutes.', mfa_required: true });
       }
       let ok = false;
-      try { ok = totp.verifyTotp(totp.decryptSecret(user.totp_secret), code); } catch (e) { ok = false; }
+      try { ok = totp.verifyTotp(totp.decryptSecret(user.totp_secret), code, user.id); } catch (e) { ok = false; }
       if (!ok) {
         const hash = totp.hashBackupCode(code);
         const row = get(db, 'SELECT code_hash FROM user_backup_codes WHERE user_id = ? AND code_hash = ? AND used_at IS NULL', [user.id, hash]);
@@ -144,6 +167,11 @@ router.post('/login', async (req, res) => {
         return res.status(401).json({ error: 'Invalid two-factor code', mfa_required: true });
       }
       totp.clearFailures(user.id);
+    }
+
+    if (reactivating) {
+      run(db, 'UPDATE users SET disabled = 0 WHERE id = ?', [user.id]);
+      user.disabled = 0;
     }
 
     const token = signToken(user.id, createSession(db, user.id, req));
@@ -208,31 +236,29 @@ router.get('/me', async (req, res) => {
   }
 });
 
-router.patch('/status', async (req, res) => {
-  try {
-    const authHeader = req.headers.authorization;
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      return res.status(401).json({ error: 'No token' });
-    }
-    const token = authHeader.slice(7);
-    const payload = verifyToken(token);
-    const { status } = req.body;
-    if (!status || !STATUSES.includes(status)) {
-      return res.status(400).json({ error: 'Invalid status' });
-    }
-    const db = await getUserDb();
-    run(db, 'UPDATE users SET status = ?, status_updated_at = ? WHERE id = ?',
-        [status, Date.now(), payload.sub]);
-    // Same fallback broadcast as PATCH /api/users/status: without it a
-    // change made through this endpoint (e.g. switching to Invisible)
-    // would leave other people's clients showing the stale old status.
-    if (typeof req.app.locals.broadcastPresenceChange === 'function') {
-      req.app.locals.broadcastPresenceChange(payload.sub, status);
-    }
-    res.json({ ok: true, status });
-  } catch (err) {
-    res.status(401).json({ error: 'Invalid token' });
+router.patch('/status', requireAuth, async (req, res) => {
+  // Uses requireAuth (not a bare verifyToken) so revoked sessions and
+  // disabled accounts can't change presence.
+  const { status } = req.body || {};
+  if (!status || !STATUSES.includes(status)) {
+    return res.status(400).json({ error: 'Invalid status' });
   }
+  const db = await getUserDb();
+  run(db, 'UPDATE users SET status = ?, status_updated_at = ? WHERE id = ?',
+      [status, Date.now(), req.user.id]);
+  // Same fallback broadcast as PATCH /api/users/status: without it a
+  // change made through this endpoint (e.g. switching to Invisible)
+  // would leave other people's clients showing the stale old status.
+  if (typeof req.app.locals.broadcastPresenceChange === 'function') {
+    req.app.locals.broadcastPresenceChange(req.user.id, status);
+  }
+  res.json({ ok: true, status });
+});
+
+// One-time, 30-second ticket for opening the WebSocket. Keeps the long-lived
+// JWT out of the URL (URLs end up in proxy/access logs and browser history).
+router.post('/ws-ticket', requireAuth, (req, res) => {
+  res.json({ ticket: issueWsTicket({ userId: req.user.id, sid: req.sessionId }) });
 });
 
 module.exports = router;

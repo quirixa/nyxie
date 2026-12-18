@@ -31,11 +31,12 @@ const JWT_EXPIRES = '7d';
 // keep working (see middleware/auth.js).
 function signToken(userId, sessionId) {
   const payload = sessionId ? { sub: userId, sid: sessionId } : { sub: userId };
-  return jwt.sign(payload, JWT_SECRET, { expiresIn: JWT_EXPIRES });
+  return jwt.sign(payload, JWT_SECRET, { expiresIn: JWT_EXPIRES, algorithm: 'HS256' });
 }
 
 function verifyToken(token) {
-  return jwt.verify(token, JWT_SECRET);
+  // Pin the algorithm so a token can never pick its own (e.g. "none").
+  return jwt.verify(token, JWT_SECRET, { algorithms: ['HS256'] });
 }
 
 module.exports = { JWT_SECRET, signToken, verifyToken };

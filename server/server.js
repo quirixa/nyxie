@@ -6,6 +6,9 @@ require('dotenv').config({
   path: require('path').join(__dirname, '..', '.env')
 });
 
+// Must run before any router is created (see middleware/asyncErrors.js).
+require('./middleware/asyncErrors');
+
 const express = require('express');
 const path = require('path');
 const http = require('http');
@@ -37,6 +40,16 @@ const { reconcileDeveloperRoles } = require('./services/staff');
 const adminWalletRoutes = require('./routes/adminWallet');
 const { getUserDb, flush: flushUserDb } = require('./database/userDb');
 const { flush: flushMessageDb } = require('./database/messageDb');
+
+// Last-resort safety nets: log and keep serving rather than letting one bad
+// request take every user offline. (Route and WebSocket handlers also have
+// their own try/catch; these only catch what slips through.)
+process.on('unhandledRejection', (reason) => {
+  console.error('Unhandled promise rejection:', reason);
+});
+process.on('uncaughtException', (err) => {
+  console.error('Uncaught exception:', err);
+});
 
 const app = express();
 const server = http.createServer(app);
@@ -88,7 +101,9 @@ const globalLimiter = rateLimit({
 
 const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 10,
+  // 10 attempts / 15 min / IP by default. AUTH_RATE_LIMIT_MAX exists so the
+  // automated tests (which register many users from one IP) can raise it.
+  max: Number(process.env.AUTH_RATE_LIMIT_MAX) > 0 ? Number(process.env.AUTH_RATE_LIMIT_MAX) : 10,
   standardHeaders: true,
   legacyHeaders: false,
   message: {
@@ -121,6 +136,16 @@ app.use((req, res, next) => {
     'strict-origin-when-cross-origin'
   );
 
+  if (process.env.NODE_ENV === 'production') {
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
+  res.setHeader('Permissions-Policy', 'camera=(), geolocation=(), payment=()');
+  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+
+  // WebSocket must be allowed explicitly for browsers that don't treat
+  // 'self' as covering ws:/wss: — but only for THIS host, not any host.
+  const host = String(req.headers.host || '').replace(/[^a-zA-Z0-9.:\-\[\]]/g, '');
+  const wsScheme = req.secure || req.headers['x-forwarded-proto'] === 'https' ? 'wss' : 'ws';
   res.setHeader(
     'Content-Security-Policy',
     "default-src 'self'; " +
@@ -135,7 +160,8 @@ app.use((req, res, next) => {
     // by img-src, and without it explicitly set it falls back to
     // default-src 'self', which blocks blob: audio entirely.
     "media-src 'self' blob:; " +
-    "connect-src 'self' ws: wss:; " +
+    `connect-src 'self' ${wsScheme}://${host}; ` +
+    "base-uri 'self'; object-src 'none'; form-action 'self'; " +
     "frame-ancestors 'none';"
   );
 
@@ -166,7 +192,9 @@ app.get('/sw.js', (req, res) => {
 });
 
 // ── Body parsing & static files ──────────────────────────────────
-app.use(express.json({ limit: '10mb' }));
+// Everything JSON in this app is small (messages are <12KB ciphertext, key
+// bundles a few KB). Large payloads go through multer, not JSON.
+app.use(express.json({ limit: '512kb' }));
 app.use(express.static(PUBLIC_DIR, {
   setHeaders(res, filePath) {
     // The SPA shell and frontend JS must always revalidate so deployed
@@ -415,6 +443,8 @@ function shutdown(signal) {
     console.log('Server closed');
     process.exit(0);
   });
+  // Don't hang forever on keep-alive / WebSocket connections.
+  setTimeout(() => process.exit(0), 5000).unref();
 }
 
 process.on('SIGTERM', () => shutdown('SIGTERM'));

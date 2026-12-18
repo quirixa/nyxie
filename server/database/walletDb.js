@@ -170,6 +170,9 @@ function ensureWalletTables(db) {
   // Users table predates the wallet; add `role` defensively the same
   // way userDb.js adds other newer columns to old DB files.
   try { run(db, "ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'USER'"); } catch (e) {}
+  // Escalating PIN lockouts: how many times this wallet has hit the attempt
+  // limit since its last successful PIN entry (see walletService.verifyPin).
+  try { run(db, 'ALTER TABLE wallet_pins ADD COLUMN lock_count INTEGER NOT NULL DEFAULT 0'); } catch (e) {}
 
   ready = true;
 }

@@ -1144,23 +1144,46 @@ __    __  __      __  __    __  ______  ________
 
                 <!-- Welcome -->
                 <div id="welcome-view">
-                    <div class="welcome-card">
-                        <div class="welcome-logo">
-                            <pre>
-__    __  __      __  __    __  ______  ________
-|  \  |  \|  \    /  \|  \  |  \|      \|        \
-| ##\ | ## \##\  /  ##| ##  | ## \######| ########
- | ###\| ##  \##\/  ##  \##\/  ##  | ##  | ##__
-| ####\ ##   \##  ##    >##  ##   | ##  | ##  \
-| ##\## ##    \####    /  ####\   | ##  | #####
-| ## \####    | ##    |  ## \##\ _| ##_ | ##_____
-| ##  \###    | ##    | ##  | ##|   ## \| ##     \
- \##   \##     \##     \##   \## \###### \########
-                            </pre>
+                    <div class="home-dash" id="home-dash">
+                        <div class="hd-hero">
+                            <div class="hd-greeting" id="hd-greeting">Welcome back</div>
+                            <div class="hd-date" id="hd-date"></div>
                         </div>
-                        <div class="wv-title">Welcome to nyxie</div>
-                        <div class="wv-sub">Select a conversation from the sidebar or start a new one.</div>
-                        <button class="wv-new-btn" onclick="showNewDmModal()">New Message</button>
+                        <div class="hd-actions" role="group" aria-label="Quick actions">
+                            <button type="button" class="hd-action" onclick="showNewDmModal()">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+                                <span>New Message</span>
+                            </button>
+                            <button type="button" class="hd-action" onclick="navigateTo('friends').then(function(){switchFriendsTab('add')})">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><line x1="19" y1="8" x2="19" y2="14"/><line x1="22" y1="11" x2="16" y2="11"/></svg>
+                                <span>Add Friend</span>
+                            </button>
+                            <button type="button" class="hd-action" onclick="showDiscoverView()">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg>
+                                <span>Discover Servers</span>
+                            </button>
+                            <button type="button" class="hd-action" onclick="navigateTo('marketplace')">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"/><line x1="3" y1="6" x2="21" y2="6"/><path d="M16 10a4 4 0 0 1-8 0"/></svg>
+                                <span>Marketplace</span>
+                            </button>
+                        </div>
+                        <div class="hd-grid">
+                            <section class="hd-card hd-recent">
+                                <div class="hd-card-title">Recent conversations</div>
+                                <div id="hd-recent-list" class="hd-list"></div>
+                            </section>
+                            <div class="hd-col">
+                                <button type="button" class="hd-card hd-wallet" onclick="navigateTo('wallet')">
+                                    <div class="hd-card-title">Wallet</div>
+                                    <div class="hd-wallet-amount" id="hd-wallet-amount">—</div>
+                                    <div class="hd-wallet-sub">NX balance · open wallet ›</div>
+                                </button>
+                                <section class="hd-card hd-friends">
+                                    <div class="hd-card-title">Friends online <span class="hd-count" id="hd-friends-count"></span></div>
+                                    <div id="hd-friends-list" class="hd-list"></div>
+                                </section>
+                            </div>
+                        </div>
                     </div>
                 </div>
 
@@ -1328,6 +1351,16 @@ __    __  __      __  __    __  ______  ________
                 <div class="pp-badges" id="pp-badges" style="display:none"></div>
                 <div class="pp-bio" id="pp-bio" style="display:none"></div>
                 <div class="pp-connections" id="pp-connections" style="display:none"></div>
+                <div class="pp-stats" id="pp-stats">
+                    <div class="pp-stat"><div class="pp-stat-val" id="pp-stat-since">—</div><div class="pp-stat-label">Member since</div></div>
+                    <div class="pp-stat"><div class="pp-stat-val" id="pp-stat-friends">0</div><div class="pp-stat-label">Friends</div></div>
+                    <div class="pp-stat"><div class="pp-stat-val" id="pp-stat-servers">0</div><div class="pp-stat-label">Servers</div></div>
+                </div>
+                <button type="button" class="pp-wallet-row" id="pp-wallet-row" onclick="openWalletFromProfile()">
+                    <span class="pp-wallet-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12V7H5a2 2 0 0 1 0-4h14v4"/><path d="M3 5v14a2 2 0 0 0 2 2h16v-5"/><path d="M18 12a2 2 0 0 0 0 4h4v-4z"/></svg></span>
+                    <span class="pp-wallet-text"><span class="pp-wallet-label">NX Balance</span><span class="pp-wallet-amount" id="pp-wallet-amount">—</span></span>
+                    <span class="pp-menu-arrow">›</span>
+                </button>
                 <div class="pp-divider"></div>
                 <button type="button" class="pp-menu-item" id="pp-edit-profile-btn" onclick="ProfileEditor.start()">
                     <span class="pp-menu-icon">
@@ -1528,11 +1561,20 @@ __    __  __      __  __    __  ______  ________
                     <label>Current PIN</label>
                     <input type="password" inputmode="numeric" maxlength="6" id="wpm-current-pin" class="wm-pin-input" autocomplete="off" />
                 </div>
+                <div id="wpm-password-wrap" style="display:none">
+                    <label for="wpm-password">Account password</label>
+                    <input type="password" id="wpm-password" class="wm-pin-input" autocomplete="current-password" style="letter-spacing:normal" />
+                </div>
+                <div id="wpm-code-wrap" style="display:none">
+                    <label for="wpm-code">Authenticator code</label>
+                    <input type="text" inputmode="numeric" maxlength="6" id="wpm-code" class="wm-pin-input" autocomplete="one-time-code" />
+                </div>
                 <label id="wpm-new-label">PIN</label>
                 <input type="password" inputmode="numeric" maxlength="6" id="wpm-new-pin" class="wm-pin-input" autocomplete="off" />
                 <label>Confirm PIN</label>
                 <input type="password" inputmode="numeric" maxlength="6" id="wpm-confirm-pin" class="wm-pin-input" autocomplete="off" />
                 <div class="modal-actions">
+                    <button type="button" class="btn-cancel" id="wpm-forgot-btn" style="display:none" onclick="walletPinForgot()">Forgot PIN?</button>
                     <button type="button" class="btn-cancel" onclick="document.getElementById('wallet-pin-modal').style.display='none'">Cancel</button>
                     <button type="button" class="btn-primary" id="wpm-save-btn" onclick="submitWalletPin()">Save</button>
                 </div>
@@ -1547,6 +1589,8 @@ __    __  __      __  __    __  ______  ________
                 <div class="wm-confirm-amount" id="mp-purchase-amount">0.00 NX</div>
                 <div class="wm-confirm-row"><span>Quantity</span><span id="mp-purchase-qty">1</span></div>
                 <div class="wm-confirm-row"><span>You will pay</span><span id="mp-purchase-total">0.00 NX</span></div>
+                <label for="mp-purchase-pin">Wallet PIN</label>
+                <input type="password" inputmode="numeric" maxlength="6" id="mp-purchase-pin" class="wm-pin-input" autocomplete="off" />
                 <div class="mp-form-hint" id="mp-purchase-error" style="color:var(--danger);"></div>
                 <div class="modal-actions">
                     <button type="button" class="btn-cancel" onclick="mpCloseModal('mp-purchase-modal')">Cancel</button>

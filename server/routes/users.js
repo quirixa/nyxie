@@ -13,6 +13,11 @@ const { STATUSES, effectiveStatus } = require('../services/presence');
 const { assertCanEquip, CosmeticsError } = require('../services/cosmetics');
 const badgeService = require('../services/badges');
 const extras = require('../services/profileExtras');
+const { signToken } = require('../services/jwt');
+const { createSession } = require('../services/sessions');
+const { disconnectSessions } = require('../websocket');
+const MAX_PASSWORD_LEN = 128;
+const { rejectIfNotImage } = require('../services/imageSniff');
 
 // ─── Paths ──────────────────────────────────────────────────
 const PROJECT_ROOT = path.resolve(__dirname, '../..'); // because this file is in server/routes/
@@ -103,6 +108,7 @@ router.post('/avatar', requireAuth, upload.single('avatar'), async (req, res) =>
     if (!req.file) {
       return res.status(400).json({ error: 'No image file uploaded' });
     }
+    if (!rejectIfNotImage(req, res)) return;
 
     const avatarPath = '/avatars/' + req.file.filename;
     const db = await getUserDb();
@@ -129,6 +135,7 @@ router.post('/banner', requireAuth, uploadBanner.single('banner'), async (req, r
     if (!req.file) {
       return res.status(400).json({ error: 'No image file uploaded' });
     }
+    if (!rejectIfNotImage(req, res)) return;
 
     const bannerPath = '/banners/' + req.file.filename;
     const db = await getUserDb();
@@ -164,11 +171,21 @@ router.delete('/banner', requireAuth, async (req, res) => {
 // ─── UPDATE PROFILE (PATCH /me) ────────────────────────────
 router.patch('/me', requireAuth, async (req, res) => {
   const db = await getUserDb();
-  const { username, email, display_name, bio, pronouns, custom_status, connections, hidden_badges, avatar_decoration, card_decoration, profile_effect, banner_color, public_key, encrypted_private_key, key_salt, key_nonce, current_password, new_password } = req.body;
+  const { username, email, display_name, bio, pronouns, custom_status, connections, hidden_badges, avatar_decoration, card_decoration, profile_effect, banner_color, public_key, encrypted_private_key, key_salt, key_nonce, current_password, new_password } = req.body || {};
   const userId = req.user.id;
+
+  // Reject wrong-typed fields up front (a non-string used to throw inside
+  // the handler and could take the process down).
+  for (const [k, v] of Object.entries({ username, email, current_password, new_password })) {
+    if (v !== undefined && typeof v !== 'string') return res.status(400).json({ error: `Invalid ${k}` });
+  }
+  for (const [k, v] of Object.entries({ display_name, bio, pronouns, custom_status, banner_color })) {
+    if (v !== undefined && v !== null && typeof v !== 'string') return res.status(400).json({ error: `Invalid ${k}` });
+  }
 
   const updates = [];
   const params = [];
+  let passwordChanged = false;
 
   // Username change
   if (username !== undefined) {
@@ -179,7 +196,7 @@ router.patch('/me', requireAuth, async (req, res) => {
     if (isReservedUsername(trimmed)) {
       return res.status(400).json({ error: 'Username not available' });
     }
-    const existing = get(db, 'SELECT id FROM users WHERE username = ? AND id != ?', [trimmed, userId]);
+    const existing = get(db, 'SELECT id FROM users WHERE LOWER(username) = LOWER(?) AND id != ?', [trimmed, userId]);
     if (existing) return res.status(409).json({ error: 'Username already taken' });
     updates.push('username = ?');
     params.push(trimmed);
@@ -376,6 +393,9 @@ router.patch('/me', requireAuth, async (req, res) => {
     if (new_password.length < 8) {
       return res.status(400).json({ error: 'New password must be at least 8 characters' });
     }
+    if (new_password.length > MAX_PASSWORD_LEN) {
+      return res.status(400).json({ error: `New password must be ${MAX_PASSWORD_LEN} characters or fewer` });
+    }
     const user = get(db, 'SELECT password_hash, encrypted_private_key FROM users WHERE id = ?', [userId]);
     const match = await bcrypt.compare(current_password, user.password_hash);
     if (!match) {
@@ -384,9 +404,10 @@ router.patch('/me', requireAuth, async (req, res) => {
     if (user.encrypted_private_key && !keyBundleProvided) {
       return res.status(400).json({ error: 'Password change must include a re-encrypted private key bundle' });
     }
-    const newHash = await bcrypt.hash(new_password, 10);
+    const newHash = await bcrypt.hash(new_password, 12);
     updates.push('password_hash = ?');
     params.push(newHash);
+    passwordChanged = true;
   } else if (email !== undefined) {
     // Email changes require current password
     if (!current_password) {
@@ -407,6 +428,21 @@ router.patch('/me', requireAuth, async (req, res) => {
     params.push(userId);
     const sql = `UPDATE users SET ${updates.join(', ')} WHERE id = ?`;
     run(db, sql, params);
+  }
+  // A password change must end every OTHER login: otherwise a stolen token
+  // survives the very reset the user did to get rid of it.
+  let newToken = null;
+  if (passwordChanged) {
+    const now = Date.now();
+    if (req.sessionId) {
+      run(db, 'UPDATE user_sessions SET revoked = 1 WHERE user_id = ? AND id != ? AND revoked = 0', [userId, req.sessionId]);
+    } else {
+      run(db, 'UPDATE user_sessions SET revoked = 1 WHERE user_id = ? AND revoked = 0', [userId]);
+      newToken = signToken(userId, createSession(db, userId, req));
+    }
+    run(db, 'UPDATE users SET tokens_invalid_before = ? WHERE id = ?', [now, userId]);
+    const keep = req.sessionId;
+    disconnectSessions(userId, sid => !keep || sid !== keep);
   }
   if (cleanedConnections !== null) extras.setConnections(db, userId, cleanedConnections);
   if (badgePrefsToSet !== null) badgeService.setHiddenBadges(db, userId, badgePrefsToSet, { includeHidden: req.user.role === 'ADMIN' });
@@ -433,7 +469,7 @@ router.patch('/me', requireAuth, async (req, res) => {
   if (badgePrefsToSet !== null && typeof req.app.locals.broadcastAll === 'function') {
     req.app.locals.broadcastAll({ type: 'badges_updated', user_id: userId });
   }
-  res.json({ ok: true, user: updated });
+  res.json({ ok: true, user: updated, ...(newToken ? { token: newToken } : {}) });
 });
 
 // ─── STATUS UPDATE ─────────────────────────────────────────

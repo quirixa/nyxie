@@ -10,9 +10,11 @@
 // comment for the concurrency model these handlers rely on.
 
 const express = require('express');
+const bcrypt = require('bcrypt');
 const router = express.Router();
 const { getUserDb, get } = require('../database/userDb');
 const { requireAuth } = require('../middleware/auth');
+const totp = require('../services/totp');
 const { toMinorUnits } = require('../services/currency');
 const {
   WalletError,
@@ -22,6 +24,7 @@ const {
   setPin,
   verifyPin,
   pinRecord,
+  pinLockRemainingMs,
   transfer,
   setWalletStatus,
   listTransactionsForUser,
@@ -34,10 +37,68 @@ router.use(requireAuth);
 
 function sendWalletError(res, err) {
   if (err instanceof WalletError) {
-    return res.status(err.status || 400).json({ error: err.message, code: err.code });
+    const body = { error: err.message, code: err.code };
+    if (err.attemptsLeft !== undefined) body.attemptsLeft = err.attemptsLeft;
+    if (err.retryAfterMs) {
+      body.retryAfterSeconds = Math.ceil(err.retryAfterMs / 1000);
+      res.setHeader('Retry-After', String(body.retryAfterSeconds));
+    }
+    return res.status(err.status || 400).json(body);
   }
   console.error('Wallet route error:', err);
   return res.status(500).json({ error: 'Internal server error' });
+}
+
+// ── Re-authentication for sensitive wallet actions ─────────────────
+// Setting the first PIN, resetting a forgotten PIN and (when no PIN exists)
+// unfreezing all prove it is the real account owner, not just someone holding
+// a stolen login token, by asking for the ACCOUNT PASSWORD (plus a 2FA code if
+// 2FA is on). Wrong attempts are throttled per user.
+const reauthFails = new Map(); // userId -> [timestamps]
+function reauthLocked(userId) {
+  const now = Date.now();
+  const list = (reauthFails.get(userId) || []).filter(t => now - t < 15 * 60 * 1000);
+  reauthFails.set(userId, list);
+  return list.length >= 5;
+}
+function reauthFailed(userId) {
+  const list = reauthFails.get(userId) || [];
+  list.push(Date.now());
+  reauthFails.set(userId, list);
+}
+
+async function reauthenticate(db, userId, { password, code }) {
+  if (reauthLocked(userId)) {
+    throw new WalletError('REAUTH_LOCKED', 'Too many wrong passwords. Try again in a few minutes.', 429);
+  }
+  if (typeof password !== 'string' || !password || password.length > 128) {
+    throw new WalletError('PASSWORD_REQUIRED', 'Enter your account password to continue', 401);
+  }
+  const row = get(db, 'SELECT password_hash, totp_enabled, totp_secret FROM users WHERE id = ?', [userId]);
+  const ok = row && await bcrypt.compare(password, row.password_hash);
+  if (!ok) {
+    reauthFailed(userId);
+    throw new WalletError('PASSWORD_INCORRECT', 'Incorrect account password', 401);
+  }
+  if (row.totp_enabled) {
+    let good = false;
+    try { good = typeof code === 'string' && totp.verifyTotp(totp.decryptSecret(row.totp_secret), code, userId); } catch (e) { good = false; }
+    if (!good) {
+      reauthFailed(userId);
+      throw new WalletError('TWO_FACTOR_REQUIRED', 'Enter the current code from your authenticator app', 401);
+    }
+  }
+}
+
+// Cheap per-user cap on recipient lookups so the send-flow preview can't be
+// used to enumerate usernames / wallet IDs in bulk.
+const lookupHits = new Map(); // userId -> [timestamps]
+function lookupThrottled(userId) {
+  const now = Date.now();
+  const list = (lookupHits.get(userId) || []).filter(t => now - t < 60 * 1000);
+  list.push(now);
+  lookupHits.set(userId, list);
+  return list.length > 30;
 }
 
 // ── GET /api/wallet — wallet home summary ──────────────────────────
@@ -45,8 +106,8 @@ router.get('/', async (req, res) => {
   try {
     const db = await getUserDb();
     const wallet = getOrCreateWallet(db, req.user.id);
-    const hasPin = !!pinRecord(db, wallet.id);
-    res.json({ wallet: Object.assign(walletSummary(db, wallet), { hasPin }) });
+    const record = pinRecord(db, wallet.id);
+    res.json({ wallet: Object.assign(walletSummary(db, wallet), { hasPin: !!record, pinLockedMs: pinLockRemainingMs(record) }) });
   } catch (err) {
     sendWalletError(res, err);
   }
@@ -111,8 +172,8 @@ router.get('/receive', async (req, res) => {
 router.post('/send', async (req, res) => {
   try {
     const idempotencyKey = req.get('Idempotency-Key');
-    if (!idempotencyKey) {
-      return res.status(400).json({ error: 'Idempotency-Key header is required' });
+    if (!idempotencyKey || idempotencyKey.length > 100) {
+      return res.status(400).json({ error: 'A valid Idempotency-Key header (max 100 characters) is required' });
     }
     const { recipient, amount, pin, note } = req.body || {};
     if (!recipient || typeof recipient !== 'string') {
@@ -163,6 +224,16 @@ router.post('/unfreeze', async (req, res) => {
     if (wallet.status === 'SUSPENDED') {
       return res.status(403).json({ error: 'This wallet is suspended and cannot be reactivated here. Contact support.' });
     }
+    // Freezing is a panic button anyone logged in may press, but UNFREEZING
+    // re-arms the wallet, so it needs the PIN (or, if no PIN was ever set, the
+    // account password). Otherwise whoever stole the login could just undo the
+    // owner's freeze.
+    const { pin, password, code } = req.body || {};
+    if (pinRecord(db, wallet.id)) {
+      await verifyPin(db, wallet.id, pin, { userId: req.user.id });
+    } else {
+      await reauthenticate(db, req.user.id, { password, code });
+    }
     const updated = setWalletStatus(db, wallet.wallet_id, 'ACTIVE', req.user.id);
     res.json({ wallet: walletSummary(db, updated) });
   } catch (err) {
@@ -171,15 +242,18 @@ router.post('/unfreeze', async (req, res) => {
 });
 
 // ── POST /api/wallet/pin — first-time PIN creation ──────────────────
+// Needs the account password (and 2FA code if enabled): with no PIN yet, a
+// stolen login token alone could otherwise set the PIN and drain the wallet.
 router.post('/pin', async (req, res) => {
   try {
-    const { pin } = req.body || {};
+    const { pin, password, code } = req.body || {};
     const db = await getUserDb();
     const wallet = getOrCreateWallet(db, req.user.id);
     if (pinRecord(db, wallet.id)) {
       return res.status(409).json({ error: 'A wallet PIN is already set. Use PUT to change it.' });
     }
-    await setPin(db, wallet.id, pin);
+    await reauthenticate(db, req.user.id, { password, code });
+    await setPin(db, wallet.id, pin, { userId: req.user.id });
     res.status(201).json({ ok: true });
   } catch (err) {
     sendWalletError(res, err);
@@ -193,8 +267,24 @@ router.put('/pin', async (req, res) => {
     if (!currentPin) return res.status(400).json({ error: 'currentPin is required' });
     const db = await getUserDb();
     const wallet = getOrCreateWallet(db, req.user.id);
-    await verifyPin(db, wallet.id, currentPin);
-    await setPin(db, wallet.id, newPin);
+    await verifyPin(db, wallet.id, currentPin, { userId: req.user.id });
+    await setPin(db, wallet.id, newPin, { userId: req.user.id });
+    res.json({ ok: true });
+  } catch (err) {
+    sendWalletError(res, err);
+  }
+});
+
+// ── POST /api/wallet/pin/reset — forgot the PIN, or it is locked ─────
+// Proves ownership with the account password (+2FA code), then sets a new PIN
+// and clears any lockout. Without this a locked-out owner could only wait.
+router.post('/pin/reset', async (req, res) => {
+  try {
+    const { newPin, password, code } = req.body || {};
+    const db = await getUserDb();
+    const wallet = getOrCreateWallet(db, req.user.id);
+    await reauthenticate(db, req.user.id, { password, code });
+    await setPin(db, wallet.id, newPin, { userId: req.user.id });
     res.json({ ok: true });
   } catch (err) {
     sendWalletError(res, err);
@@ -208,8 +298,12 @@ router.put('/pin', async (req, res) => {
 // an account viewer. Kept LAST so it can't shadow the named routes above.
 router.get('/:identifier', async (req, res) => {
   try {
+    if (lookupThrottled(req.user.id)) {
+      return res.status(429).json({ error: 'Too many lookups, slow down.' });
+    }
     const db = await getUserDb();
-    const wallet = resolveRecipientWallet(db, req.params.identifier);
+    // read-only lookup: must not create wallet rows for whoever is typed in
+    const wallet = resolveRecipientWallet(db, req.params.identifier, { create: false });
     if (!wallet) return res.status(404).json({ error: 'Recipient not found' });
     const owner = get(db, 'SELECT username FROM users WHERE id = ?', [wallet.user_id]);
     if (!owner) return res.status(404).json({ error: 'Recipient not found' });

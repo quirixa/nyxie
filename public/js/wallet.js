@@ -288,23 +288,47 @@ function shareWalletId() {
 
 // ─── PIN setup / change ─────────────────────────────────────────────
 
-function openWalletPinModal() {
-  const title = document.getElementById('wpm-title');
-  const sub = document.getElementById('wpm-sub');
-  const currentWrap = document.getElementById('wpm-current-wrap');
-  document.getElementById('wpm-current-pin').value = '';
-  document.getElementById('wpm-new-pin').value = '';
-  document.getElementById('wpm-confirm-pin').value = '';
-  if (_walletHasPin) {
-    title.textContent = 'Change Wallet PIN';
-    sub.textContent = 'Enter your current PIN and choose a new one.';
-    currentWrap.style.display = '';
+// 'set'    = first PIN: needs the account password (and 2FA code if on)
+// 'change' = know the current PIN
+// 'reset'  = forgot / locked out: account password (and 2FA code if on)
+let _walletPinMode = 'set';
+
+function _walletUserHas2fa() {
+  try { return !!(typeof currentUser !== 'undefined' && currentUser && currentUser.totp_enabled); } catch (_) { return false; }
+}
+
+function _walletPinApplyMode(mode) {
+  _walletPinMode = mode;
+  const $ = (id) => document.getElementById(id);
+  const needsPassword = mode === 'set' || mode === 'reset';
+  $('wpm-current-wrap').style.display = mode === 'change' ? '' : 'none';
+  $('wpm-password-wrap').style.display = needsPassword ? '' : 'none';
+  $('wpm-code-wrap').style.display = needsPassword && _walletUserHas2fa() ? '' : 'none';
+  $('wpm-forgot-btn').style.display = mode === 'change' ? '' : 'none';
+  if (mode === 'change') {
+    $('wpm-title').textContent = 'Change Wallet PIN';
+    $('wpm-sub').textContent = 'Enter your current PIN and choose a new one.';
+  } else if (mode === 'reset') {
+    $('wpm-title').textContent = 'Reset Wallet PIN';
+    $('wpm-sub').textContent = 'Confirm your account password to choose a new PIN. This also clears any lockout.';
   } else {
-    title.textContent = 'Set Wallet PIN';
-    sub.textContent = 'Create a 4–6 digit PIN to protect your wallet.';
-    currentWrap.style.display = 'none';
+    $('wpm-title').textContent = 'Set Wallet PIN';
+    $('wpm-sub').textContent = 'Create a 4–6 digit PIN to protect your wallet. Avoid repeats like 0000 and runs like 1234. Confirm your account password to continue.';
   }
+}
+
+function openWalletPinModal() {
+  ['wpm-current-pin', 'wpm-new-pin', 'wpm-confirm-pin', 'wpm-password', 'wpm-code'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.value = '';
+  });
+  _walletPinApplyMode(_walletHasPin ? 'change' : 'set');
   document.getElementById('wallet-pin-modal').style.display = 'flex';
+}
+
+function walletPinForgot() {
+  ['wpm-current-pin', 'wpm-password', 'wpm-code'].forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });
+  _walletPinApplyMode('reset');
 }
 
 async function submitWalletPin() {
@@ -316,12 +340,17 @@ async function submitWalletPin() {
   const btn = document.getElementById('wpm-save-btn');
   btn.disabled = true;
   try {
-    if (_walletHasPin) {
+    if (_walletPinMode === 'change') {
       const currentPin = document.getElementById('wpm-current-pin').value.trim();
-      if (!currentPin) { toast('Enter your current PIN', true); btn.disabled = false; return; }
+      if (!currentPin) { toast('Enter your current PIN', true); return; }
       await walletApi('PUT', '/pin', { currentPin, newPin });
     } else {
-      await walletApi('POST', '/pin', { pin: newPin });
+      const password = document.getElementById('wpm-password').value;
+      if (!password) { toast('Enter your account password', true); return; }
+      const code = document.getElementById('wpm-code').value.trim();
+      if (_walletUserHas2fa() && !code) { toast('Enter your authenticator code', true); return; }
+      const body = _walletPinMode === 'reset' ? { newPin, password, code } : { pin: newPin, password, code };
+      await walletApi('POST', _walletPinMode === 'reset' ? '/pin/reset' : '/pin', body);
       _walletHasPin = true;
     }
     toast('PIN saved');
@@ -330,6 +359,7 @@ async function submitWalletPin() {
     toast(e.message, true);
   } finally {
     btn.disabled = false;
+    ['wpm-current-pin', 'wpm-password', 'wpm-code'].forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });
   }
 }
 // ─── Scan to pay ────────────────────────────────────────────────────

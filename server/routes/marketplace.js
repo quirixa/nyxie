@@ -29,7 +29,14 @@ const {
   getVendorReviews,
 } = require('../services/marketplaceService');
 
+const { WalletError, getOrCreateWallet, verifyPin } = require('../services/walletService');
+
 function sendMarketplaceError(res, err) {
+  if (err instanceof WalletError) {
+    const body = { error: err.message, code: err.code };
+    if (err.attemptsLeft !== undefined) body.attemptsLeft = err.attemptsLeft;
+    return res.status(err.status || 400).json(body);
+  }
   if (err instanceof MarketplaceError) {
     return res.status(err.status || 400).json({ error: err.message, code: err.code });
   }
@@ -105,6 +112,14 @@ router.delete('/listings/:id', async (req, res) => {
 router.post('/listings/:id/purchase', purchaseLimiter, async (req, res) => {
   try {
     const db = await getUserDb();
+    // Spending into escrow moves real balance, so it needs the wallet PIN just
+    // like sending money does. Without this a stolen login token could "buy"
+    // from an accomplice's listing and bypass the PIN entirely.
+    const buyerWallet = getOrCreateWallet(db, req.user.id);
+    await verifyPin(db, buyerWallet.id, req.body && req.body.pin, {
+      userId: req.user.id,
+      purpose: 'Set a wallet PIN (Wallet \u2192 Set PIN) before making purchases'
+    });
     const quantity = (req.body && req.body.quantity !== undefined) ? req.body.quantity : 1;
     const order = purchase(db, { buyerId: req.user.id, listingId: req.params.id, quantity });
     res.status(201).json({ order: getOrder(db, req.user.id, order.id) });

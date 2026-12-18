@@ -43,15 +43,33 @@ function hotp(secretB32, counter) {
 }
 
 // Accepts the current 30s step and one step either side for clock drift.
-function verifyTotp(secretB32, code) {
+// Returns the matched step number (truthy) or false, so callers can refuse to
+// accept the same code twice (see consumeStep).
+function matchTotpStep(secretB32, code) {
   const submitted = String(code || '').replace(/\s/g, '');
   if (!/^\d{6}$/.test(submitted)) return false;
   const step = Math.floor(Date.now() / 30000);
+  let found = false;
+  // Check all three windows (no early exit) to keep timing uniform.
   for (let w = -1; w <= 1; w++) {
     const expected = hotp(secretB32, step + w);
-    if (crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(submitted))) return true;
+    if (crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(submitted)) && !found) found = step + w;
   }
-  return false;
+  return found;
+}
+
+// Replay protection: a code that was already accepted for this user (or an
+// older one) is refused, so a shoulder-surfed / intercepted code is useless
+// the moment the real user has logged in with it.
+const lastStep = new Map();
+function verifyTotp(secretB32, code, userId) {
+  const step = matchTotpStep(secretB32, code);
+  if (!step) return false;
+  if (userId != null) {
+    if ((lastStep.get(userId) || 0) >= step) return false;
+    lastStep.set(userId, step);
+  }
+  return true;
 }
 
 function otpauthUri(secretB32, accountName) {
@@ -61,7 +79,14 @@ function otpauthUri(secretB32, accountName) {
 }
 
 // ── secret at rest: AES-256-GCM keyed from JWT_SECRET ─────────────
-const KEY = crypto.createHash('sha256').update('nyxie-totp:' + JWT_SECRET).digest();
+// Prefer a dedicated TOTP_ENC_KEY so rotating JWT_SECRET (which logs everyone
+// out) doesn't also destroy every user's 2FA. Falls back to the old
+// JWT_SECRET-derived key so existing enrolments keep working; if you set
+// TOTP_ENC_KEY later, set TOTP_ENC_KEY_PREVIOUS to the old value or users must
+// re-enrol 2FA.
+function deriveKey(material) { return crypto.createHash('sha256').update('nyxie-totp:' + material).digest(); }
+const KEY = deriveKey(process.env.TOTP_ENC_KEY && process.env.TOTP_ENC_KEY.length >= 32 ? process.env.TOTP_ENC_KEY : JWT_SECRET);
+const LEGACY_KEY = deriveKey(JWT_SECRET);
 
 function encryptSecret(plain) {
   const iv = crypto.randomBytes(12);
@@ -72,9 +97,15 @@ function encryptSecret(plain) {
 
 function decryptSecret(stored) {
   const [iv, tag, enc] = String(stored).split('.').map(p => Buffer.from(p, 'base64'));
-  const d = crypto.createDecipheriv('aes-256-gcm', KEY, iv);
-  d.setAuthTag(tag);
-  return Buffer.concat([d.update(enc), d.final()]).toString('utf8');
+  const attempt = (key) => {
+    const d = crypto.createDecipheriv('aes-256-gcm', key, iv);
+    d.setAuthTag(tag);
+    return Buffer.concat([d.update(enc), d.final()]).toString('utf8');
+  };
+  try { return attempt(KEY); } catch (e) {
+    if (KEY.equals(LEGACY_KEY)) throw e;
+    return attempt(LEGACY_KEY); // secret encrypted before TOTP_ENC_KEY was set
+  }
 }
 
 // ── backup codes: 10 chars from a 32-symbol alphabet (~50 bits) ───
@@ -109,7 +140,7 @@ function recordFailure(userId) {
 function clearFailures(userId) { attempts.delete(userId); }
 
 module.exports = {
-  generateSecret, verifyTotp, otpauthUri, encryptSecret, decryptSecret,
+  generateSecret, verifyTotp, matchTotpStep, otpauthUri, encryptSecret, decryptSecret,
   generateBackupCode, hashBackupCode, normalizeBackupCode,
   tooManyAttempts, recordFailure, clearFailures,
 };

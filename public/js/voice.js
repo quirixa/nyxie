@@ -1001,15 +1001,22 @@ function initVoiceFeatures() {
     ws.onmessage = wrapped;
     return true;
   }
-  if (!installWsHook()) setTimeout(installWsHook, 500);
+  // connectWS() is now async (it fetches a one-time WebSocket ticket first), so
+  // on the very first load `ws` may not exist yet — retry for a few seconds.
+  if (!installWsHook()) {
+    let tries = 0;
+    const retry = setInterval(() => {
+      if (installWsHook() || ++tries >= 40) clearInterval(retry);
+    }, 250);
+  }
 
   // connectWS is a function declaration (a property of window), so
   // reassigning it here also redirects the reconnect call the main
   // script makes via `setTimeout(connectWS, 2000)` on ws.onclose — every
   // future (re)connection gets the hook re-applied to its fresh socket.
   const origConnectWS = connectWS;
-  connectWS = function () {
-    origConnectWS();
+  connectWS = async function () {
+    await origConnectWS(); // resolves once the new socket exists
     installWsHook();
   };
 

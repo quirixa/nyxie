@@ -676,6 +676,59 @@ function initDashboardView() {
       if (el) el.style.display = key === name ? 'flex' : 'none';
     }
     activeMainView = name in MAIN_VIEW_PANELS ? name : null;
+    if (name === 'home') { try { renderHomeDashboard(); } catch (e) { console.error('Home render error:', e); } }
+  }
+
+  // ── Home dashboard (replaces the old static welcome card) ──────────
+  let _homeFriendsRequested = false;
+  function renderHomeDashboard() {
+    const root = document.getElementById('home-dash');
+    if (!root || typeof currentUser === 'undefined' || !currentUser) return;
+    const name = currentUser.display_name || currentUser.username;
+    const hr = new Date().getHours();
+    const part = hr < 5 ? 'Still up' : hr < 12 ? 'Good morning' : hr < 18 ? 'Good afternoon' : 'Good evening';
+    document.getElementById('hd-greeting').textContent = hr < 5 ? `Still up, ${name}?` : `${part}, ${name}`;
+    document.getElementById('hd-date').textContent = new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' });
+
+    // Recent conversations: newest first, unread badge, click to open
+    const recentEl = document.getElementById('hd-recent-list');
+    const recent = (dms || []).slice().sort((a, b) => (b.last_message_at || 0) - (a.last_message_at || 0)).slice(0, 6);
+    recentEl.innerHTML = recent.length ? recent.map(dm => {
+      const n = dm.display_name || dm.name || 'Unknown';
+      const unread = unreadCounts[dm.id] || 0;
+      let av = dm._otherId ? identiconImg(dm._otherId) : escapeHtml(n[0].toUpperCase());
+      if (dm._avatar) av = `<img src="${versionedMediaUrl(dm._avatar)}" style="width:100%;height:100%;object-fit:cover;" />`;
+      return `<button type="button" class="hd-row" onclick="openRoom('${escapeHtml(String(dm.id))}')">
+        <span class="hd-av" style="background:${hashColor(n)}">${av}</span>
+        <span class="hd-row-main"><span class="hd-row-name">${escapeHtml(n)}</span><span class="hd-row-sub">${dm.last_message_at ? escapeHtml(fmtTime(dm.last_message_at)) : 'No messages yet'}</span></span>
+        ${unread ? `<span class="dm-badge">${unread}</span>` : ''}
+      </button>`;
+    }).join('') : `<div class="hd-empty">No conversations yet.<br><button type="button" class="hd-link" onclick="showNewDmModal()">Start one</button></div>`;
+
+    // Friends online (friends are normally loaded on the Friends page; fetch once)
+    const fEl = document.getElementById('hd-friends-list');
+    const online = (friends || []).filter(f => (f.status || 'offline') !== 'offline');
+    document.getElementById('hd-friends-count').textContent = online.length ? `— ${online.length}` : '';
+    fEl.innerHTML = online.length ? online.slice(0, 6).map(f => {
+      const n = f.display_name || f.username;
+      const av = f.avatar ? `<img src="${versionedMediaUrl(f.avatar)}" style="width:100%;height:100%;object-fit:cover;" />` : identiconImg(f.id);
+      return `<button type="button" class="hd-row" onclick="navigateTo('friends')">
+        <span class="hd-av" style="background:${hashColor(n)}">${av}<span class="hd-pip ${pipClass(f.status)}"></span></span>
+        <span class="hd-row-main"><span class="hd-row-name">${escapeHtml(n)}</span><span class="hd-row-sub">${escapeHtml(presenceLabel(f.status))}</span></span>
+      </button>`;
+    }).join('') : `<div class="hd-empty">${(friends || []).length ? 'Nobody is online right now.' : 'Add friends to see who is around.'}</div>`;
+    if (!_homeFriendsRequested) {
+      _homeFriendsRequested = true;
+      loadFriendsData().then(() => { if (activeMainView === 'home') renderHomeDashboard(); }).catch(() => {});
+    }
+
+    // Wallet balance
+    if (typeof walletApi === 'function') {
+      walletApi('GET', '/').then(d => {
+        const el = document.getElementById('hd-wallet-amount');
+        if (el && d && d.wallet) el.textContent = d.wallet.balanceDisplay + ' NX';
+      }).catch(() => {});
+    }
   }
 
   async function navigateTo(section) {
@@ -898,9 +951,24 @@ function initDashboardView() {
     }
   }
 
-  connectWS = function () {
+  let _wsOpening = false;
+  connectWS = async function () {
+    if (_wsOpening) return;
+    _wsOpening = true;
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-    ws = new WebSocket(`${proto}://${location.host}/ws?token=${token}`);
+    // Prefer a one-time 30s ticket so the long-lived login token never appears
+    // in the WebSocket URL (URLs end up in server/proxy logs). Falls back to
+    // the token if the ticket request fails.
+    let wsQuery = `token=${encodeURIComponent(token)}`;
+    try {
+      const tr = await fetch('/api/auth/ws-ticket', { method: 'POST', headers: { Authorization: 'Bearer ' + token } });
+      if (tr.ok) {
+        const tj = await tr.json();
+        if (tj && tj.ticket) wsQuery = `ticket=${encodeURIComponent(tj.ticket)}`;
+      }
+    } catch (_) { /* fall back to token */ }
+    _wsOpening = false;
+    ws = new WebSocket(`${proto}://${location.host}/ws?${wsQuery}`);
 
     ws.onopen = () => {
       wsReady = true;
@@ -4345,6 +4413,20 @@ function initDashboardView() {
     document.getElementById('pp-status-submenu').style.display = 'none';
     document.getElementById('pp-status-menu-row').setAttribute('aria-expanded', 'false');
     renderProfileExtras('pp', currentUser.custom_status, currentUser._connections);
+    renderProfileStats();
+  }
+  // Stats row + wallet row in the self popout (fills the card's empty space).
+  function renderProfileStats() {
+    const set = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+    const created = currentUser.created_at;
+    set('pp-stat-since', created ? new Date(created).toLocaleDateString(undefined, { month: 'short', year: 'numeric' }) : '—');
+    set('pp-stat-friends', String((friends || []).length));
+    set('pp-stat-servers', String((servers || []).length));
+  }
+  function openWalletFromProfile() {
+    const pp = document.getElementById('profile-popout');
+    if (pp) { pp.style.display = 'none'; pp.classList.remove('pp-open'); }
+    navigateTo('wallet');
   }
   // Custom status line + linked accounts, for both the self popout (prefix
   // 'pp') and other people's popout (prefix 'up').
@@ -4369,7 +4451,15 @@ function initDashboardView() {
     if (!data?.user) return;
     currentUser.custom_status = data.user.custom_status || null;
     currentUser._connections = data.user.connections || [];
+    if (data.user.created_at) currentUser.created_at = data.user.created_at;
     const pp = document.getElementById('profile-popout');
+    if (pp && pp.style.display === 'block') renderProfileStats();
+    if (typeof walletApi === 'function') {
+      walletApi('GET', '/').then(d => {
+        const el = document.getElementById('pp-wallet-amount');
+        if (el && d && d.wallet) el.textContent = d.wallet.balanceDisplay + ' NX';
+      }).catch(() => {});
+    }
     // Never repaint underneath an edit in progress.
     if (pp && pp.style.display === 'block' && !(window.ProfileEditor && ProfileEditor.isEditing())) {
       renderProfileExtras('pp', currentUser.custom_status, currentUser._connections);
@@ -5044,7 +5134,7 @@ function initDashboardView() {
         const isFriend = friends.some(f => f.id === u.id);
         const hasPendingOut = friendRequests.outgoing.some(r => r.to_id === u.id);
         const hasPendingIn = friendRequests.incoming.some(r => r.from_id === u.id);
-        const avatarHtml = u.avatar ? `<img src="${u.avatar}" style="width:100%;height:100%;object-fit:cover;" />` : identiconImg(u.id);
+        const avatarHtml = u.avatar ? `<img src="${versionedMediaUrl(u.avatar)}" style="width:100%;height:100%;object-fit:cover;" />` : identiconImg(u.id);
         return `<div class="search-result-item" style="justify-content:space-between">
           <div style="display:flex;align-items:center;gap:8px">
             <div class="mini-avatar" style="background:${hashColor(name)}">${avatarHtml}</div>
@@ -6209,6 +6299,7 @@ function initDashboardView() {
   };
   window.destroyDashboardView = destroyDashboardView;
   window.navigateTo = navigateTo;
+  window.openWalletFromProfile = openWalletFromProfile;
   window.toggleSidebar = toggleSidebar;
   // Exposed so settings.js — the /settings page's own separate "edit
   // profile" form, a different module entirely from this file's
