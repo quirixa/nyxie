@@ -5403,6 +5403,54 @@ function initDashboardView() {
   window.ctxDelete = ctxDelete;
   window.deleteCurrentChat = deleteCurrentChat;
   window.confirmDeleteChat = confirmDeleteChat;
+  // ── "New" menu in the conversations header ────────────────────────
+  // One labelled button replaces two unlabelled icon buttons: it opens a small
+  // menu that says what each choice does (works the same on touch screens,
+  // where the old tooltips never showed).
+  function convNewMenuEls() {
+    return { btn: document.getElementById('conv-new-btn'), menu: document.getElementById('conv-new-menu') };
+  }
+  function closeConvNewMenu(returnFocus) {
+    const { btn, menu } = convNewMenuEls();
+    if (!menu || !menu.classList.contains('open')) return;
+    menu.classList.remove('open');
+    btn.setAttribute('aria-expanded', 'false');
+    if (returnFocus) btn.focus();
+  }
+  function toggleConvNewMenu(ev) {
+    if (ev) ev.stopPropagation();
+    const { btn, menu } = convNewMenuEls();
+    if (!menu) return;
+    const opening = !menu.classList.contains('open');
+    if (!opening) return closeConvNewMenu(false);
+    menu.classList.add('open');
+    btn.setAttribute('aria-expanded', 'true');
+    // keyboard users land on the first choice; pointer users are unaffected
+    if (ev && ev.detail === 0) { const first = menu.querySelector('[role="menuitem"]'); if (first) first.focus(); }
+  }
+  function convNewChoose(kind) {
+    closeConvNewMenu(false);
+    if (kind === 'group') showNewGroupModal(); else showNewDmModal();
+  }
+  document.addEventListener('click', (e) => {
+    const { menu } = convNewMenuEls();
+    if (menu && menu.classList.contains('open') && !e.target.closest('.conv-new-wrap')) closeConvNewMenu(false);
+  });
+  document.addEventListener('keydown', (e) => {
+    const { menu } = convNewMenuEls();
+    if (!menu || !menu.classList.contains('open')) return;
+    if (e.key === 'Escape') { e.preventDefault(); closeConvNewMenu(true); return; }
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      const items = [...menu.querySelectorAll('[role="menuitem"]')];
+      const i = items.indexOf(document.activeElement);
+      const next = e.key === 'ArrowDown' ? (i + 1) % items.length : (i <= 0 ? items.length - 1 : i - 1);
+      items[next].focus();
+    }
+    if (e.key === 'Tab') closeConvNewMenu(false);
+  });
+  window.toggleConvNewMenu = toggleConvNewMenu;
+  window.convNewChoose = convNewChoose;
   window.showNewDmModal = showNewDmModal;
   window.searchUsers = searchUsers;
   window.startDM = startDM;

@@ -130,3 +130,46 @@ test('home shows a dashboard (not the old welcome card) and the profile popout s
     assert.equal(notDefinedErrors(ui).length, 0, notDefinedErrors(ui).join('\n'));
   } finally { ui.close(); }
 });
+
+test('conversations header: one labelled "New" button opens a menu that explains both choices', async () => {
+  const me = await registerUser(s.base, 'menuy');
+  await giveKeys(me);
+  const ui = await openApp(me);
+  try {
+    await until(() => ui.$('#conv-new-btn'));
+    // the old unlabelled icon buttons are gone
+    assert.equal(ui.$$('.conv-add').length, 0);
+    assert.match(ui.$('#conv-new-btn').textContent, /New/);
+    const open = () => ui.$('#conv-new-menu').classList.contains('open');
+    assert.equal(open(), false);
+    assert.equal(ui.$('#conv-new-btn').getAttribute('aria-expanded'), 'false');
+
+    ui.clickInline('#conv-new-btn');
+    assert.equal(open(), true);
+    assert.equal(ui.$('#conv-new-btn').getAttribute('aria-expanded'), 'true');
+    const items = ui.$$('#conv-new-menu [role="menuitem"]');
+    assert.equal(items.length, 2);
+    assert.match(items[0].textContent, /New message[\s\S]*one person/);
+    assert.match(items[1].textContent, /New group[\s\S]*several people/);
+
+    // Escape closes it
+    ui.doc.dispatchEvent(new ui.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    assert.equal(open(), false);
+
+    // clicking elsewhere closes it
+    ui.clickInline('#conv-new-btn');
+    assert.equal(open(), true);
+    ui.click('#hd-greeting');
+    assert.equal(open(), false);
+
+    // each choice opens the right dialog and closes the menu
+    ui.clickInline('#conv-new-btn');
+    ui.clickInline('#conv-new-menu [role="menuitem"]:nth-child(2)');
+    assert.equal(open(), false);
+    assert.equal(ui.$('#new-group-modal').style.display, 'flex');
+    ui.clickInline('#conv-new-btn');
+    ui.clickInline('#conv-new-menu [role="menuitem"]:nth-child(1)');
+    assert.equal(ui.$('#new-dm-modal').style.display, 'flex');
+    assert.equal(notDefinedErrors(ui).length, 0, notDefinedErrors(ui).join('\n'));
+  } finally { ui.close(); }
+});

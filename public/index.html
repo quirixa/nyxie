@@ -587,10 +587,22 @@ __    __  __      __  __    __  ______  ________
                 </div>
                 <div id="conv-header">
                     <span>Conversations</span>
-                    <button class="conv-add" onclick="showNewGroupModal()" title="New group chat">
-                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
-                    </button>
-                    <button class="conv-add" onclick="showNewDmModal()" title="New conversation">+</button>
+                    <div class="conv-new-wrap">
+                        <button type="button" id="conv-new-btn" class="conv-new" aria-haspopup="menu" aria-expanded="false" aria-controls="conv-new-menu" onclick="toggleConvNewMenu(event)">
+                            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                            <span>New</span>
+                        </button>
+                        <div id="conv-new-menu" class="conv-new-menu" role="menu" aria-label="Start a new chat">
+                            <button type="button" role="menuitem" class="conv-new-item" onclick="convNewChoose('dm')">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+                                <span class="conv-new-text"><span class="conv-new-title">New message</span><span class="conv-new-desc">Chat privately with one person</span></span>
+                            </button>
+                            <button type="button" role="menuitem" class="conv-new-item" onclick="convNewChoose('group')">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+                                <span class="conv-new-text"><span class="conv-new-title">New group</span><span class="conv-new-desc">Chat with several people at once</span></span>
+                            </button>
+                        </div>
+                    </div>
                 </div>
                 <div id="search-wrap">
                     <div id="search-inner">

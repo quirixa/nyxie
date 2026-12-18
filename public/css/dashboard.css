@@ -106,25 +106,64 @@
   color: var(--text-muted);
   flex-shrink: 0;
 }
-#view-app .conv-add {
-  width: 22px;
-  height: 22px;
-  border-radius: 50%;
-  border: none;
-  background: var(--bg-input);
-  color: var(--text-secondary);
-  font-size: 1rem;
-  line-height: 1;
-  cursor: pointer;
-  display: flex;
+#view-app .conv-new-wrap { position: relative; }
+#view-app .conv-new {
+  display: inline-flex;
   align-items: center;
-  justify-content: center;
-  transition: background 0.15s ease, color 0.15s ease;
-}
-#view-app .conv-add:hover {
+  gap: 5px;
+  height: 26px;
+  padding: 0 10px 0 8px;
+  border: none;
+  border-radius: 13px;
   background: var(--accent);
   color: #fff;
+  font: inherit;
+  font-size: 0.74rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  text-transform: none;
+  cursor: pointer;
+  transition: filter 0.15s ease, transform 0.15s ease;
 }
+#view-app .conv-new:hover { filter: brightness(1.1); }
+#view-app .conv-new:focus-visible { outline: 2px solid var(--text-primary); outline-offset: 2px; }
+#view-app .conv-new-menu {
+  display: none;
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 60;
+  width: 248px;
+  max-width: calc(100vw - 32px);
+  padding: 6px;
+  background: var(--bg-modal-card, var(--bg-secondary));
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+  box-shadow: var(--shadow);
+  text-transform: none;
+  letter-spacing: 0;
+}
+#view-app .conv-new-menu.open { display: block; }
+#view-app .conv-new-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 9px 10px;
+  border: none;
+  border-radius: 8px;
+  background: none;
+  color: var(--text-primary);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+#view-app .conv-new-item:hover,
+#view-app .conv-new-item:focus-visible { background: var(--bg-hover, rgba(127,127,127,.14)); outline: none; }
+#view-app .conv-new-item svg { width: 20px; height: 20px; flex-shrink: 0; color: var(--accent); }
+#view-app .conv-new-text { display: flex; flex-direction: column; min-width: 0; }
+#view-app .conv-new-title { font-size: 0.86rem; font-weight: 600; }
+#view-app .conv-new-desc { font-size: 0.74rem; font-weight: 400; color: var(--text-muted); margin-top: 1px; }
 
 #view-app #search-wrap {
   padding: 4px 12px 10px;
