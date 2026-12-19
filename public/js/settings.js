@@ -1233,7 +1233,8 @@ function initSettingsView() {
       date: 'December 19, 2026',
       sections: [
         { heading: 'Added', items: [
-          'The settings gear in the user panel now spins for a second when you hover it and shows a User Settings tooltip.'
+          'The settings gear in the user panel now spins for a second when you hover it and shows a User Settings tooltip.',
+          'Badges have new icons: a charcoal badge with a coloured border and filled artwork for Administrator, Developer, Tester, Patron and Early Supporter.'
         ] },
         { heading: 'Changed', items: [
           'Your DMs and group chats are now ordered by the most recent message, and a deleted message still counts, so deleting the last message no longer moves a conversation down the list.',
