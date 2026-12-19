@@ -36,11 +36,7 @@
   content: attr(data-placeholder); color: var(--text-muted); font-style: italic; font-weight: 400;
 }
 #profile-popout.pp-editing .pp-pronouns.pe-empty::before { content: attr(data-placeholder); }
-#profile-popout.pp-editing .pp-custom-status.pe-empty,
-#profile-popout.pp-editing .pp-bio.pe-empty,
-#profile-popout.pp-editing .pp-connections.pe-empty { display: block !important; min-height: 20px; }
-#profile-popout.pp-editing .pp-connections { flex-wrap: wrap; gap: 6px; min-height: 22px; }
-#profile-popout.pp-editing .pp-connections.pe-empty { display: flex !important; }
+#profile-popout.pp-editing .pp-bio.pe-empty { display: block !important; min-height: 20px; }
 .pe-badge-off { opacity: .35; filter: grayscale(1); display: inline-flex; }
 
 /* inline editors */
@@ -134,28 +130,6 @@
 .pe-badge-row:hover { background: var(--bg-tertiary, transparent); }
 .pe-badge-name { flex: 1; font-size: .82rem; }
 .pe-switch { accent-color: var(--accent); width: 18px; height: 18px; cursor: pointer; }
-
-.pe-conn-list { display: flex; flex-direction: column; gap: 4px; }
-.pe-conn-row { display: flex; align-items: center; gap: 8px; padding: 5px 6px; border-radius: 8px; background: var(--bg-secondary); font-size: .8rem; }
-.pe-conn-name { font-weight: 700; }
-.pe-conn-handle { flex: 1; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pe-conn-add { display: flex; gap: 6px; margin-top: 8px; }
-.pe-conn-add select, .pe-conn-add input {
-  min-width: 0; background: var(--bg-tertiary, var(--bg-secondary)); color: var(--text-primary);
-  border: 1px solid var(--border-color); border-radius: 6px; padding: 5px 6px; font-size: .78rem;
-}
-.pe-conn-add input { flex: 1; }
-
-/* ── Linked accounts as shown on every profile card ─────────────────── */
-.pp-custom-status { font-size: .82rem; color: var(--text-secondary, var(--text-primary)); margin: 2px 0 6px; overflow-wrap: anywhere; }
-.pp-connections { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 2px; }
-.pp-conn {
-  display: inline-flex; align-items: baseline; gap: 5px; max-width: 100%; padding: 3px 8px; border-radius: 7px;
-  background: var(--bg-secondary); border: 1px solid var(--border-color); font-size: .72rem; text-decoration: none; color: var(--text-primary);
-}
-a.pp-conn:hover { border-color: var(--accent); }
-.pp-conn-label { font-weight: 700; }
-.pp-conn-handle { color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* ── Decoration shapes for the pickers (copied from the settings page,
       where they are scoped to #view-settings) ───────────────────────── */
@@ -409,19 +383,12 @@ a.pp-conn:hover { border-color: var(--accent); }
   margin-top: 1px;
   gap: 5px;
 }
-#profile-popout.pp-editing .pp-custom-status {
-  margin: 5px 0 4px;
-}
 #profile-popout.pp-editing .pp-badges {
   margin-top: 5px;
 }
 #profile-popout.pp-editing .pp-bio {
   margin-top: 7px;
   line-height: 1.45;
-}
-#profile-popout.pp-editing .pp-connections {
-  margin: 6px 0 0;
-  gap: 5px;
 }
 #profile-popout.pp-editing .pe-bar {
   min-height: 58px;
@@ -479,3 +446,38 @@ a.pp-conn:hover { border-color: var(--accent); }
 /* The stats / wallet rows are read-only extras: hide them while editing. */
 #profile-popout.pp-editing .pp-stats,
 #profile-popout.pp-editing .pp-wallet-row { display: none !important; }
+
+/* Editable fields hug their content (the editor card itself is wide), so the
+   hover outline and click target match the text and grow as it gets longer. */
+#profile-popout.pp-editing .pp-name,
+#profile-popout.pp-editing .pp-meta-row,
+#profile-popout.pp-editing .pp-badges,
+#profile-popout.pp-editing .pp-bio {
+  width: fit-content;
+  max-width: 100%;
+}
+#profile-popout.pp-editing .pp-name { min-width: 48px; }
+#profile-popout.pp-editing .pp-bio.pe-inline-open .pe-inline { width: min(480px, 100%); min-width: 240px; }
+
+/* Compact editor card on desktop (was 980x780). Phones keep their own layout. */
+@media (min-width: 681px) {
+  #view-app #profile-popout.pp-editing {
+    width: min(740px, calc(100vw - 48px)) !important;
+    max-width: 740px !important;
+    height: min(580px, calc(100vh - 48px));
+    height: min(580px, calc(100dvh - 48px));
+    max-height: min(580px, calc(100vh - 48px)) !important;
+    grid-template-columns: 184px minmax(0, 1fr);
+    grid-template-rows: 112px 70px minmax(0, 1fr) 54px;
+  }
+  #profile-popout.pp-editing .pe-editor-nav { padding: 16px 10px; }
+  #profile-popout.pp-editing .pe-nav-item { min-height: 34px; font-size: .8rem; }
+  #profile-popout.pp-editing #pp-banner { height: 112px; min-height: 112px; }
+  #profile-popout.pp-editing .pp-body { padding: 6px 20px 14px; }
+  #profile-popout.pp-editing .pp-bio { max-width: 100%; }
+}
+@media (max-height: 560px) and (min-width: 681px) {
+  #view-app #profile-popout.pp-editing {
+    grid-template-rows: 96px 70px minmax(0, 1fr) 54px;
+  }
+}

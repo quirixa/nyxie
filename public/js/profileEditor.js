@@ -2,8 +2,8 @@
 //
 // "Edit Profile" does not open a form: it turns the profile card you are
 // looking at (#profile-popout) into the editor. Each part of the card —
-// banner, avatar, name, username, pronouns, custom status, badges, bio,
-// linked accounts, decoration / effect / frame — becomes clickable. Text
+// banner, avatar, name, pronouns, badges, bio, decoration / effect /
+// frame — becomes clickable (usernames are changed in Settings > My Account). Text
 // fields edit in place; the rest open a small picker next to the card. Every
 // change repaints the card immediately; nothing is sent to the server until
 // "Save Changes", and "Cancel" throws the draft away.
@@ -24,46 +24,26 @@
   'use strict';
 
   // Limits mirror what routes/users.js enforces (the server stays the authority).
-  const LIMITS = { display_name: 64, pronouns: 40, custom_status: 128, bio: 500 };
-  const USERNAME_RE = /^[a-zA-Z0-9_-]{3,30}$/;
-  const MAX_CONNECTIONS = 6;
+  const LIMITS = { display_name: 64, pronouns: 40, bio: 500 };
   const BANNER_SWATCHES = ['#fd6671', '#e85a64', '#f59e0b', '#3ba55c', '#14b8a6', '#3b82f6', '#8b5cf6', '#ec4899', '#2b2b2b', '#000000'];
-
-  // Display + input checking only; routes/users.js (services/profileExtras.js)
-  // validates again and builds every link itself.
-  const PLATFORMS = {
-    github:    { label: 'GitHub',    re: /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/, ph: 'username' },
-    x:         { label: 'X',         re: /^[A-Za-z0-9_]{1,15}$/,                ph: 'username' },
-    youtube:   { label: 'YouTube',   re: /^[A-Za-z0-9._-]{3,30}$/,              ph: 'channel handle' },
-    twitch:    { label: 'Twitch',    re: /^[A-Za-z0-9_]{4,25}$/,                ph: 'username' },
-    steam:     { label: 'Steam',     re: /^[A-Za-z0-9_-]{2,32}$/,               ph: 'custom URL id' },
-    reddit:    { label: 'Reddit',    re: /^[A-Za-z0-9_-]{3,20}$/,               ph: 'username' },
-    instagram: { label: 'Instagram', re: /^[A-Za-z0-9._]{1,30}$/,               ph: 'username' },
-    website:   { label: 'Website',   re: null,                                  ph: 'https://example.com' },
-  };
 
   // Text fields edited in place, keyed by data-pe value.
   const INLINE = {
     name:     { id: 'pp-name',          field: 'display_name',  label: 'Display name',  ph: 'Display name',         multiline: false },
-    username: { id: 'pp-tag',           field: 'username',      label: 'Username',      ph: 'username',             multiline: false },
-    pronouns: { id: 'pp-pronouns',      field: 'pronouns',      label: 'Pronouns',      ph: 'e.g. she/her',         multiline: false },
-    status:   { id: 'pp-custom-status', field: 'custom_status', label: 'Custom status', ph: 'What is on your mind?', multiline: false },
+    pronouns: { id: 'pp-pronouns',      field: 'pronouns',      label: 'Pronouns',      ph: 'Add a pronoun',        multiline: false },
     bio:      { id: 'pp-bio',           field: 'bio',           label: 'Bio',           ph: 'Tell something about yourself…', multiline: true },
   };
   // Parts of the card that get a data-pe hook (value → element id / selector).
   const TARGETS = {
-    banner: '#pp-banner', avatar: '.pp-avatar-wrap', name: '#pp-name', username: '#pp-tag',
-    pronouns: '#pp-pronouns', status: '#pp-custom-status', badges: '#pp-badges',
-    bio: '#pp-bio', connections: '#pp-connections',
+    banner: '#pp-banner', avatar: '.pp-avatar-wrap', name: '#pp-name',
+    pronouns: '#pp-pronouns', badges: '#pp-badges', bio: '#pp-bio',
   };
   const PLACEHOLDERS = {
-    name: 'Display name', username: 'username', pronouns: 'Add pronouns', status: 'Set a custom status',
-    bio: 'Add a bio', connections: 'Add connected accounts',
+    name: 'Display name', pronouns: 'Add a pronoun', bio: 'Add a bio',
   };
   const LABELS = {
-    banner: 'Edit banner', avatar: 'Edit avatar', name: 'Edit display name', username: 'Edit username',
-    pronouns: 'Edit pronouns', status: 'Edit custom status', badges: 'Manage badges', bio: 'Edit bio',
-    connections: 'Manage connected accounts',
+    banner: 'Edit banner', avatar: 'Edit avatar', name: 'Edit display name',
+    pronouns: 'Edit pronouns', badges: 'Manage badges', bio: 'Edit bio',
   };
 
   let active = false;
@@ -78,8 +58,6 @@
   let buying = null;          // shop item awaiting purchase confirmation
   let buyBusy = false;
   let buyError = '';
-  let connError = '';
-  let connDraft = { platform: '', handle: '' };
   let docHandlersBound = false;
 
   const $ = (id) => document.getElementById(id);
@@ -100,13 +78,11 @@
       username: u.username || '',
       display_name: u.display_name || '',
       pronouns: u.pronouns || '',
-      custom_status: u.custom_status || '',
       bio: u.bio || '',
       banner_color: u.banner_color || '',
       avatar_decoration: u.avatar_decoration || 'none',
       card_decoration: u.card_decoration || 'none',
       effect: u.profile_effect ? effectItemId() : 'none',
-      connections: (u._connections || []).map(c => ({ platform: c.platform, handle: c.handle })),
       hidden_badges: [],
       banner: { mode: 'keep', color: u.banner_color || '' }, // mode: keep | color | upload | remove
     };
@@ -114,10 +90,9 @@
   function sortedJson(a) { return JSON.stringify([...a].sort()); }
   function isDirty() {
     if (!active || !base || !draft) return false;
-    for (const f of ['username', 'display_name', 'pronouns', 'custom_status', 'bio', 'avatar_decoration', 'card_decoration', 'effect']) {
+    for (const f of ['display_name', 'pronouns', 'bio', 'avatar_decoration', 'card_decoration', 'effect']) {
       if ((draft[f] || '') !== (base[f] || '')) return true;
     }
-    if (JSON.stringify(draft.connections) !== JSON.stringify(base.connections)) return true;
     if (sortedJson(draft.hidden_badges) !== sortedJson(base.hidden_badges)) return true;
     if (pending.avatar) return true;
     if (draft.banner.mode !== 'keep') return true;
@@ -132,20 +107,13 @@
     const btn = $('pp-edit-profile-btn');
     if (btn) btn.disabled = true;
     try {
-      // Fresh copies of everything the card can show but currentUser does
-      // not carry (linked accounts, custom status), plus the shop and badge
-      // state the pickers need. Failures are tolerated: the pickers then
+      // The shop and badge state the pickers need. Failures are tolerated: the pickers then
       // show what they could not load instead of blocking the editor.
-      const [me, shopRes, badgeRes] = await Promise.all([
-        api('GET', `/users/${currentUser.id}`),
+      const [shopRes, badgeRes] = await Promise.all([
         api('GET', '/shop'),
         api('GET', '/badges/me'),
         (typeof Badges !== 'undefined' && Badges.loadDefinitions ? Badges.loadDefinitions() : null),
       ]);
-      if (me && me.user) {
-        currentUser.custom_status = me.user.custom_status || null;
-        currentUser._connections = me.user.connections || [];
-      }
       shop = shopRes && Array.isArray(shopRes.items) ? shopRes : null;
       badgeState = badgeRes && Array.isArray(badgeRes.owned) ? badgeRes : null;
     } finally {
@@ -210,8 +178,7 @@
       nav.setAttribute('aria-label', 'Profile editor sections');
       nav.innerHTML = [
         ['name', 'Display'], ['avatar', 'Avatar'], ['banner', 'Banner'],
-        ['pronouns', 'Pronouns'], ['status', 'Status'], ['bio', 'About me'],
-        ['connections', 'Connections'], ['badges', 'Badges']
+        ['pronouns', 'Pronouns'], ['bio', 'About me'], ['badges', 'Badges']
       ].map(([key, label]) => `<button type="button" class="pe-nav-item" data-pe="${key}">${label}</button>`).join('');
       const first = pp.querySelector('#pp-banner') || pp.firstElementChild;
       pp.insertBefore(nav, first);
@@ -307,7 +274,6 @@
     else input.rows = 4;
     input.className = 'pe-inline';
     input.maxLength = LIMITS[spec.field] || 64;
-    if (spec.field === 'username') input.maxLength = 30;
     input.placeholder = spec.ph;
     input.value = draft[spec.field] || '';
     input.setAttribute('aria-label', spec.label);
@@ -320,7 +286,7 @@
     el.appendChild(input);
     const limit = input.maxLength;
     let counter = null;
-    if (spec.field === 'bio' || spec.field === 'custom_status') {
+    if (spec.field === 'bio') {
       counter = document.createElement('span');
       counter.className = 'pe-count';
       el.appendChild(counter);
@@ -329,6 +295,11 @@
     }
     inline = { key, el, input, start };
     input.addEventListener('input', () => { draft[spec.field] = input.value; updateBar(); });
+    if (!spec.multiline) {
+      // One-line fields grow with what is typed instead of filling the card.
+      const fit = () => { input.style.width = Math.max(input.value.length || input.placeholder.length, 10) + 3 + 'ch'; input.style.maxWidth = '100%'; };
+      input.addEventListener('input', fit); fit();
+    }
     input.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); draft[spec.field] = start; closeInline(); render(); return; }
       if (e.key === 'Enter' && (!spec.multiline || e.ctrlKey || e.metaKey)) { e.preventDefault(); commitInline(); }
@@ -350,13 +321,7 @@
     const { key, input } = inline;
     const spec = INLINE[key];
     let value = input.value;
-    if (spec.field === 'username') {
-      value = value.trim().replace(/^@/, '');
-      if (!USERNAME_RE.test(value)) {
-        notify('Username must be 3-30 characters (letters, numbers, _ or -)');
-        value = inline.start;
-      }
-    } else if (spec.multiline) {
+    if (spec.multiline) {
       value = value.replace(/\s+$/, '');
     } else {
       value = value.replace(/\s+/g, ' ').trim();
@@ -399,7 +364,6 @@
     const tag = $('pp-tag');
     if (tag && !(inline && inline.el === tag)) { tag.textContent = draft.username ? '@' + draft.username : ''; tag.classList.toggle('pe-empty', !draft.username); }
     setField('pp-pronouns', 'pronouns', draft.pronouns);
-    setField('pp-custom-status', 'status', draft.custom_status);
     setField('pp-bio', 'bio', draft.bio);
 
     const banner = $('pp-banner');
@@ -415,7 +379,6 @@
     if (hk.applyProfileEffect) hk.applyProfileEffect(pp, draft.effect !== 'none');
     if (hk.applyCardDecoration) hk.applyCardDecoration(pp, draft.card_decoration);
     renderBadgesPreview();
-    renderConnectionsPreview();
     updateBar();
     if (pop) refreshPopover();
   }
@@ -436,19 +399,6 @@
       return draft.hidden_badges.includes(id) ? `<span class="pe-badge-off">${html}</span>` : html;
     }).join('');
     el.style.display = 'flex';
-  }
-
-  function renderConnectionsPreview() {
-    const el = $('pp-connections');
-    if (!el) return;
-    el.innerHTML = draft.connections.map(c => {
-      const def = PLATFORMS[c.platform];
-      if (!def) return '';
-      const handle = c.platform === 'website' ? String(c.handle).replace(/^https:\/\//, '').replace(/\/$/, '') : c.handle;
-      return `<span class="pp-conn"><span class="pp-conn-label">${esc(def.label)}</span><span class="pp-conn-handle">${esc(handle)}</span></span>`;
-    }).join('');
-    el.style.display = 'flex';
-    el.classList.toggle('pe-empty', draft.connections.length === 0);
   }
 
   function updateBar() {
@@ -481,7 +431,7 @@
     el.setAttribute('data-pe-pop', key);
     document.body.appendChild(el);
     pop = { el, key, target };
-    buying = null; buyError = ''; connError = '';
+    buying = null; buyError = '';
     refreshPopover();
     positionPopover();
     const first = el.querySelector('button, input, select');
@@ -521,7 +471,7 @@
   }
   function refreshPopover() {
     if (!pop) return;
-    const builders = { avatar: popAvatar, banner: popBanner, decoration: popDecoration, effect: popEffect, frame: popFrame, badges: popBadges, connections: popConnections };
+    const builders = { avatar: popAvatar, banner: popBanner, decoration: popDecoration, effect: popEffect, frame: popFrame, badges: popBadges };
     const build = builders[pop.key];
     if (!build) return;
     const keepFocus = document.activeElement && pop.el.contains(document.activeElement) ? document.activeElement.getAttribute('data-keep') : null;
@@ -599,28 +549,12 @@
     return popHead('Badges', 'Choose which badges appear on your profile. Badges are awarded by Nyxie; you can only show or hide them.') + `<div class="pe-badge-list">${rows}</div>`;
   }
 
-  function popConnections() {
-    const used = new Set(draft.connections.map(c => c.platform));
-    const free = Object.keys(PLATFORMS).filter(p => !used.has(p));
-    const list = draft.connections.map((c, i) => `<div class="pe-conn-row"><span class="pe-conn-name">${esc(PLATFORMS[c.platform] ? PLATFORMS[c.platform].label : c.platform)}</span><span class="pe-conn-handle">${esc(c.handle)}</span><button type="button" class="pe-x" data-act="conn-remove" data-i="${i}" aria-label="Remove ${esc(c.platform)}">×</button></div>`).join('') || '<p class="pe-hint">No accounts linked yet.</p>';
-    const plat = connDraft.platform && free.includes(connDraft.platform) ? connDraft.platform : (free[0] || '');
-    connDraft.platform = plat;
-    const add = draft.connections.length >= MAX_CONNECTIONS
-      ? `<p class="pe-hint">You can link up to ${MAX_CONNECTIONS} accounts.</p>`
-      : (free.length ? `<div class="pe-conn-add"><select data-keep="conn-platform" data-act="conn-platform" aria-label="Platform">${free.map(p => `<option value="${p}"${p === plat ? ' selected' : ''}>${esc(PLATFORMS[p].label)}</option>`).join('')}</select><input type="text" data-keep="conn-handle" data-act="conn-handle" maxlength="200" placeholder="${esc(PLATFORMS[plat] ? PLATFORMS[plat].ph : '')}" value="${esc(connDraft.handle)}" aria-label="Username or address" autocomplete="off" /><button type="button" class="pe-btn pe-btn-primary" data-act="conn-add">Add</button></div>` : '');
-    return popHead('Connected accounts', 'These are links you add yourself. Nyxie does not verify them with the other service.') + `<div class="pe-conn-list">${list}</div>${add}${connError ? `<div class="pe-error">${esc(connError)}</div>` : ''}`;
-  }
-
   function wirePopover() {
     const el = pop.el;
     el.querySelectorAll('[data-act]').forEach(n => {
       const act = n.getAttribute('data-act');
       if (act === 'badge-toggle') n.addEventListener('change', onPopAction);
       else if (act === 'banner-custom') n.addEventListener('input', onPopAction);
-      else if (act === 'conn-handle') {
-        n.addEventListener('input', () => { connDraft.handle = n.value; });
-        n.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); onPopAction.call(el.querySelector('[data-act="conn-add"]')); } });
-      } else if (act === 'conn-platform') n.addEventListener('change', () => { connDraft.platform = n.value; connError = ''; refreshPopover(); });
       else n.addEventListener('click', onPopAction);
     });
     el.querySelectorAll('.pe-file').forEach(f => f.addEventListener('change', onFilePicked));
@@ -703,12 +637,6 @@
         draft.hidden_badges = [...hidden];
         render(); return;
       }
-      case 'conn-remove': {
-        draft.connections.splice(parseInt(n.getAttribute('data-i'), 10), 1);
-        connError = '';
-        render(); return;
-      }
-      case 'conn-add': addConnection(); return;
       default:
     }
   }
@@ -736,34 +664,10 @@
     render();
   }
 
-  function addConnection() {
-    const platform = connDraft.platform;
-    let handle = String(connDraft.handle || '').trim();
-    const def = PLATFORMS[platform];
-    connError = '';
-    if (!def) return;
-    if (draft.connections.length >= MAX_CONNECTIONS) { connError = `You can link up to ${MAX_CONNECTIONS} accounts.`; refreshPopover(); return; }
-    if (platform === 'website') {
-      let u;
-      try { u = new URL(handle); } catch (_) { u = null; }
-      if (!u || u.protocol !== 'https:' || u.username || u.password || !u.hostname.includes('.')) { connError = 'Website must be a valid https:// address.'; refreshPopover(); return; }
-      handle = u.href;
-      if (handle.length > 200) { connError = 'Website address too long (max 200 chars).'; refreshPopover(); return; }
-    } else {
-      handle = handle.replace(/^@/, '');
-      if (!def.re.test(handle)) { connError = `That is not a valid ${def.label} username.`; refreshPopover(); return; }
-    }
-    draft.connections.push({ platform, handle });
-    connDraft = { platform: '', handle: '' };
-    render();
-  }
-
   // ── Save ────────────────────────────────────────────────────────────
   function validate() {
-    if (!USERNAME_RE.test(draft.username)) return 'Username must be 3-30 characters (letters, numbers, _ or -)';
     if (draft.display_name.length > LIMITS.display_name) return `Display name too long (max ${LIMITS.display_name})`;
     if (draft.pronouns.length > LIMITS.pronouns) return `Pronouns too long (max ${LIMITS.pronouns})`;
-    if (draft.custom_status.length > LIMITS.custom_status) return `Custom status too long (max ${LIMITS.custom_status})`;
     if (draft.bio.length > LIMITS.bio) return `Bio too long (max ${LIMITS.bio})`;
     return '';
   }
@@ -771,16 +675,13 @@
   // Only what differs from the saved profile, shaped for PATCH /api/users/me.
   function buildPayload() {
     const p = {};
-    if (draft.username !== base.username) p.username = draft.username;
     if (draft.display_name !== base.display_name) p.display_name = draft.display_name;
     if (draft.pronouns !== base.pronouns) p.pronouns = draft.pronouns;
-    if (draft.custom_status !== base.custom_status) p.custom_status = draft.custom_status;
     if (draft.bio !== base.bio) p.bio = draft.bio;
     if (draft.avatar_decoration !== base.avatar_decoration) p.avatar_decoration = draft.avatar_decoration;
     if (draft.effect !== base.effect) p.profile_effect = draft.effect;
     if (draft.card_decoration !== base.card_decoration) p.card_decoration = draft.card_decoration;
     if (draft.banner.mode === 'color') p.banner_color = draft.banner.color;
-    if (JSON.stringify(draft.connections) !== JSON.stringify(base.connections)) p.connections = draft.connections;
     if (badgeState && sortedJson(draft.hidden_badges) !== sortedJson(base.hidden_badges)) p.hidden_badges = draft.hidden_badges;
     return p;
   }
@@ -793,13 +694,11 @@
     currentUser.display_name = u.display_name;
     currentUser.pronouns = u.pronouns;
     currentUser.bio = u.bio;
-    currentUser.custom_status = u.custom_status || null;
     currentUser.banner = u.banner;
     currentUser.banner_color = u.banner_color;
     currentUser.avatar_decoration = u.avatar_decoration || 'none';
     currentUser.card_decoration = u.card_decoration || 'none';
     currentUser.profile_effect = u.profile_effect ? 1 : 0;
-    currentUser._connections = u.connections || [];
     try { localStorage.setItem('nyxie_user', JSON.stringify(currentUser)); } catch (_) {}
     const upName = $('up-name');
     if (upName) upName.textContent = currentUser.display_name || currentUser.username;
@@ -814,11 +713,9 @@
     base.display_name = currentUser.display_name || '';
     base.pronouns = currentUser.pronouns || '';
     base.bio = currentUser.bio || '';
-    base.custom_status = currentUser.custom_status || '';
     base.avatar_decoration = currentUser.avatar_decoration;
     base.card_decoration = currentUser.card_decoration;
     base.effect = currentUser.profile_effect ? effectItemId() : 'none';
-    base.connections = (currentUser._connections || []).map(c => ({ platform: c.platform, handle: c.handle }));
     if (badgeState) { badgeState.hidden = draft.hidden_badges.slice(); base.hidden_badges = draft.hidden_badges.slice(); }
     if (draft.banner.mode === 'color') { base.banner_color = currentUser.banner_color || ''; draft.banner = { mode: 'keep', color: base.banner_color }; }
   }
@@ -843,7 +740,7 @@
     updateBar();
     const hk = hooks();
     try {
-      // 1) Text, cosmetics, linked accounts, badge visibility, banner colour.
+      // 1) Text, cosmetics, badge visibility, banner colour.
       const payload = buildPayload();
       if (Object.keys(payload).length) {
         const res = await api('PATCH', '/users/me', payload);
@@ -906,19 +803,6 @@
     if (isDirty()) { flashBar('Save or Cancel your changes first'); return; }
     cancel();
   }
-  // Linked accounts / status arrive from the profile endpoint a moment after
-  // the card opens; merge them only while the user has not touched them.
-  function onExtrasLoaded() {
-    if (!active || !base) return;
-    const savedConns = (currentUser._connections || []).map(c => ({ platform: c.platform, handle: c.handle }));
-    if (JSON.stringify(draft.connections) === JSON.stringify(base.connections)) { draft.connections = clone(savedConns); }
-    base.connections = savedConns;
-    const cs = currentUser.custom_status || '';
-    if (draft.custom_status === base.custom_status) draft.custom_status = cs;
-    base.custom_status = cs;
-    render();
-  }
-
   // stageImage is the callback the cropper uses to hand back a cropped image.
-  window.ProfileEditor = { start, stop, cancel, save, stageImage, isEditing: () => active, isDirty, guardClose, onEscape, onExtrasLoaded };
+  window.ProfileEditor = { start, stop, cancel, save, stageImage, isEditing: () => active, isDirty, guardClose, onEscape };
 })();

@@ -122,10 +122,13 @@ test('home shows a dashboard (not the old welcome card) and the profile popout s
     // the wallet card fills in from the wallet API
     await until(() => /NX$/.test(ui.$('#hd-wallet-amount').textContent));
 
-    // profile popout: stats row + wallet row exist and get populated
+    // profile popout: Member Since line + wallet row exist and get populated
     ui.w.toggleProfilePopout();
     await until(() => ui.$('#pp-stat-since').textContent !== '—');
-    assert.equal(ui.$$('#pp-stats .pp-stat').length, 3);
+    assert.equal(ui.$$('#pp-stats .pp-stat-val').length, 1, 'only the join date is shown');
+    assert.equal(ui.$('#pp-stats .pp-stat-label').textContent, 'Member Since');
+    assert.equal(ui.$('#pp-stat-friends'), null);
+    assert.equal(ui.$('#pp-stat-servers'), null);
     await until(() => /NX$/.test(ui.$('#pp-wallet-amount').textContent));
     assert.equal(notDefinedErrors(ui).length, 0, notDefinedErrors(ui).join('\n'));
   } finally { ui.close(); }

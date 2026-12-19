@@ -135,7 +135,6 @@ async function openEditor(ui) {
   ui.w.toggleProfilePopout();
   const pp = ui.$('#profile-popout');
   assert.equal(pp.style.display, 'block');
-  await until(() => ui.w.eval('currentUser')._connections !== undefined);   // profile endpoint answered
   await ui.w.ProfileEditor.start();
   assert.ok(ui.w.ProfileEditor.isEditing(), 'edit mode entered');
   return pp;
@@ -159,12 +158,16 @@ test('Edit Profile makes the profile card itself the editor: every element is cl
     assert.ok(pp.classList.contains('pp-editing'));
     assert.equal(ui.$('#edit-profile-modal')?.classList.contains('active') || false, false, 'the old settings-style modal is not used');
     assert.ok(!ui.$('.modal-overlay.active, .modal.active'), 'no modal is open');
-    for (const [k, sel] of Object.entries({ banner: '#pp-banner', avatar: '.pp-avatar-wrap', name: '#pp-name', username: '#pp-tag', pronouns: '#pp-pronouns', status: '#pp-custom-status', badges: '#pp-badges', bio: '#pp-bio', connections: '#pp-connections' })) {
+    for (const [k, sel] of Object.entries({ banner: '#pp-banner', avatar: '.pp-avatar-wrap', name: '#pp-name', pronouns: '#pp-pronouns', badges: '#pp-badges', bio: '#pp-bio' })) {
       const el = ui.$(sel);
       assert.equal(el.getAttribute('data-pe'), k, k + ' is editable');
       assert.equal(el.getAttribute('tabindex'), '0', k + ' is keyboard reachable');
       assert.ok(el.getAttribute('aria-label'), k + ' has a label');
     }
+    assert.equal(ui.$('#pp-tag').getAttribute('data-pe'), null, 'usernames are only editable in Settings > My Account');
+    assert.equal(ui.$('#pp-custom-status'), null, 'custom status is gone');
+    assert.equal(ui.$('#pp-connections'), null, 'connections are gone');
+    assert.equal(ui.$('#pp-pronouns').getAttribute('data-placeholder'), 'Add a pronoun');
     assert.deepEqual(ui.$$('#pe-pills [data-pe]').map(b => b.dataset.pe), ['decoration', 'effect', 'frame']);
     assert.ok(ui.$('#pe-bar #pe-cancel') && ui.$('#pe-bar #pe-save'), 'Save Changes and Cancel exist');
     assert.equal(ui.$('#pe-save').disabled, true, 'nothing to save yet');
@@ -186,10 +189,8 @@ test('text fields edit in place and the card updates immediately; Cancel discard
     await inlineEdit(ui, '#pp-name', 'Draft Name');
     assert.equal(ui.$('#pp-name').textContent, 'Draft Name', 'preview is immediate');
     await inlineEdit(ui, '#pp-pronouns', 'she/her');
-    await inlineEdit(ui, '#pp-custom-status', 'Drafting a status');
     await inlineEdit(ui, '#pp-bio', 'A draft bio');
     assert.equal(ui.$('#pp-pronouns').textContent, 'she/her');
-    assert.equal(ui.$('#pp-custom-status').textContent, 'Drafting a status');
     assert.equal(ui.$('#pp-bio').textContent, 'A draft bio');
     assert.equal(ui.$('#pe-save').disabled, false, 'unsaved changes enable Save');
     assert.match(ui.$('#pe-bar-msg').textContent, /Unsaved/);
@@ -203,10 +204,9 @@ test('text fields edit in place and the card updates immediately; Cancel discard
     assert.ok(!pp.classList.contains('pp-editing'));
     assert.equal(ui.$('#pp-name').textContent, owner.username, 'card is back to the saved profile');
     assert.equal(ui.$('#pp-bio').style.display, 'none');
-    assert.equal(ui.$('#pp-custom-status').style.display, 'none');
     assert.equal(ui.$$('#profile-popout [data-pe], #pe-bar, #pe-pills').length, 0, 'edit chrome removed');
     const after = await profile(other, owner.id);
-    assert.deepEqual([after.display_name, after.pronouns, after.bio, after.custom_status], [before.display_name, before.pronouns, before.bio, before.custom_status], 'the server never saw the discarded edits');
+    assert.deepEqual([after.display_name, after.pronouns, after.bio], [before.display_name, before.pronouns, before.bio], 'the server never saw the discarded edits');
     assert.equal(notDefinedErrors(ui).length, 0);
   } finally { ui.close(); }
 });
@@ -217,38 +217,27 @@ test('Save Changes sends the edits through PATCH /users/me and the card shows th
     const pp = await openEditor(ui);
     await inlineEdit(ui, '#pp-name', 'Saved Name');
     await inlineEdit(ui, '#pp-pronouns', 'they/them');
-    await inlineEdit(ui, '#pp-custom-status', 'Building things');
     await inlineEdit(ui, '#pp-bio', 'Saved bio');
     ui.click('#pe-save');
     await until(() => !ui.w.ProfileEditor.isEditing());
     const saved = await profile(other, owner.id);
-    assert.deepEqual([saved.display_name, saved.pronouns, saved.custom_status, saved.bio], ['Saved Name', 'they/them', 'Building things', 'Saved bio']);
+    assert.deepEqual([saved.display_name, saved.pronouns, saved.bio], ['Saved Name', 'they/them', 'Saved bio']);
     assert.equal(ui.w.eval('currentUser').display_name, 'Saved Name');
     assert.equal(ui.$('#up-name').textContent, 'Saved Name', 'user panel follows');
     assert.equal(pp.style.display, 'block', 'the card stays open');
     assert.equal(ui.$('#pp-name').textContent, 'Saved Name');
-    assert.equal(ui.$('#pp-custom-status').textContent, 'Building things');
-    assert.equal(ui.$('#pp-custom-status').style.display, 'block');
     assert.equal(ui.$('#pp-bio').textContent, 'Saved bio');
     assert.equal(notDefinedErrors(ui).length, 0, notDefinedErrors(ui).join('\n'));
   } finally { ui.close(); }
 });
 
-test('a rejected save keeps you in the editor with your draft intact (taken username); fixing it then saves', async () => {
+test('the username is read-only on the card: clicking it opens no editor', async () => {
   const ui = await openApp(owner);
   try {
     await openEditor(ui);
-    await inlineEdit(ui, '#pp-tag', other.username);
-    await inlineEdit(ui, '#pp-pronouns', 'xe/xem');
-    ui.click('#pe-save');
-    await until(() => ui.$('#pe-save').textContent === 'Save Changes' && !ui.$('#pe-save').disabled);
-    assert.ok(ui.w.ProfileEditor.isEditing(), 'still editing after the error');
-    assert.equal(ui.$('#pp-pronouns').textContent, 'xe/xem', 'draft kept');
-    assert.notEqual((await profile(other, owner.id)).pronouns, 'xe/xem', 'server rejected the whole request');
-    await inlineEdit(ui, '#pp-tag', owner.username);
-    ui.click('#pe-save');
-    await until(() => !ui.w.ProfileEditor.isEditing());
-    assert.equal((await profile(other, owner.id)).pronouns, 'xe/xem');
+    ui.click('#pp-tag');
+    assert.ok(!ui.$('#pp-tag .pe-inline'), 'no inline editor on the username');
+    assert.equal(ui.$('#pe-save').disabled, true);
   } finally { ui.close(); }
 });
 
@@ -391,39 +380,6 @@ test('badges: choose which owned badges are visible; the preview dims hidden one
   } finally { ui.close(); }
 });
 
-test('connected accounts: add and remove in the picker, previewed on the card; saved links are real <a> links others can open', async () => {
-  const ui = await openApp(owner);
-  try {
-    await openEditor(ui);
-    ui.click('#pp-connections');
-    const sel = ui.$('.pe-pop [data-act="conn-platform"]');
-    sel.value = 'github'; sel.dispatchEvent(new ui.w.Event('change', { bubbles: true }));
-    let input = ui.$('.pe-pop [data-act="conn-handle"]');
-    typeInto(ui, input, 'bad name!');
-    ui.click(ui.$('.pe-pop [data-act="conn-add"]'));
-    assert.match(ui.$('.pe-pop .pe-error').textContent, /valid GitHub/, 'invalid usernames are explained, not sent');
-    input = ui.$('.pe-pop [data-act="conn-handle"]');
-    typeInto(ui, input, 'octocat');
-    ui.click(ui.$('.pe-pop [data-act="conn-add"]'));
-    assert.match(ui.$('#pp-connections').textContent, /GitHub.*octocat/, 'preview shows the new link');
-    ui.click('#pe-save');
-    await until(() => !ui.w.ProfileEditor.isEditing());
-    const a = ui.$('#pp-connections a.pp-conn');
-    assert.ok(a, 'saved link renders as a link');
-    assert.equal(a.getAttribute('href'), 'https://github.com/octocat');
-    assert.match(a.getAttribute('rel'), /noopener/);
-    assert.equal(a.getAttribute('target'), '_blank');
-    assert.deepEqual((await profile(other, owner.id)).connections.map(c => c.handle), ['octocat']);
-    // remove it again
-    await ui.w.ProfileEditor.start();
-    ui.click('#pp-connections');
-    ui.click(ui.$('.pe-pop [data-act="conn-remove"]'));
-    ui.click('#pe-save');
-    await until(() => !ui.w.ProfileEditor.isEditing());
-    assert.deepEqual((await profile(other, owner.id)).connections, []);
-  } finally { ui.close(); }
-});
-
 test('unsaved edits are protected: the card cannot be closed or Escaped away until Save or Cancel', async () => {
   const ui = await openApp(owner);
   try {
@@ -440,7 +396,7 @@ test('unsaved edits are protected: the card cannot be closed or Escaped away unt
     ui.w.toggleProfilePopout();
     assert.equal(pp.style.display, 'none', 'after Cancel the card closes normally');
     // With nothing changed, closing simply leaves edit mode.
-    ui.w.toggleProfilePopout(); await until(() => ui.w.eval('currentUser')._connections !== undefined);
+    ui.w.toggleProfilePopout();
     await ui.w.ProfileEditor.start();
     ui.w.toggleProfilePopout();
     assert.equal(pp.style.display, 'none');
@@ -465,17 +421,17 @@ test('expanded editor: the category navigation opens the same editors as clickin
     assert.ok(nav && pp.contains(nav), 'navigation is part of the card');
     assert.equal(ui.$$('#user-profile-popout .pe-editor-nav').length, 0, "other people's cards never get it");
     const items = ui.$$('#pe-editor-nav .pe-nav-item');
-    assert.deepEqual(items.map(b => b.dataset.pe), ['name', 'avatar', 'banner', 'pronouns', 'status', 'bio', 'connections', 'badges']);
+    assert.deepEqual(items.map(b => b.dataset.pe), ['name', 'avatar', 'banner', 'pronouns', 'bio', 'badges']);
     // text fields: edit in place
     ui.click(items[0]);
     assert.ok(ui.$('#pp-name .pe-inline'), 'Display → in-place name editor');
     key(ui, ui.$('#pp-name .pe-inline'), 'Escape');
     // pickers
-    for (const [i, pe] of [[1, 'avatar'], [2, 'banner'], [6, 'connections'], [7, 'badges']]) {
+    for (const [i, pe] of [[1, 'avatar'], [2, 'banner'], [5, 'badges']]) {
       ui.click(items[i]);
       assert.ok(ui.$(`.pe-pop[data-pe-pop="${pe}"]`), pe + ' picker opens from the navigation');
     }
-    ui.click(items[7]);
+    ui.click(items[5]);
     assert.ok(!ui.$('.pe-pop'), 'clicking the same item again closes its picker');
     ui.click('#pe-cancel');
     assert.ok(!ui.$('#pe-editor-nav'), 'navigation removed with the rest of the edit chrome');

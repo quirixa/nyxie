@@ -1228,6 +1228,28 @@ function initSettingsView() {
   // Keep this in step with CHANGELOG.md at the project root.
   const CHANGELOG = [
     {
+      title: 'Profile and settings refresh',
+      version: '1.19.0',
+      date: 'December 19, 2026',
+      sections: [
+        { heading: 'Added', items: [
+          'The settings gear in the user panel now spins for a second when you hover it and shows a User Settings tooltip.'
+        ] },
+        { heading: 'Changed', items: [
+          'Your DMs and group chats are now ordered by the most recent message, and a deleted message still counts, so deleting the last message no longer moves a conversation down the list.',
+          'Profile cards now show only Member Since, as a plain label and date instead of a block of stats.',
+          'Profile cards grow wider with a long display name, bio or row of badges. The bio no longer scrolls inside a small box.',
+          'In the profile editor, the display name, pronouns, badges and bio now fit their content, and the name and pronoun fields grow as you type. The editor window is also smaller.',
+          'The pronoun placeholder now reads Add a pronoun.',
+          'Usernames can now only be changed in Settings, under My Account.',
+          'The settings window is larger with tighter padding, and the text in settings is bigger and easier to read.'
+        ] },
+        { heading: 'Removed', items: [
+          'Connections (linked accounts) and custom status have been removed from profiles.'
+        ] }
+      ]
+    },
+    {
       title: 'Discord-style Inbox',
       version: '0.12.3',
       date: 'November 14, 2026',

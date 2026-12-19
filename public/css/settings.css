@@ -44,7 +44,7 @@
     }
 #view-settings .settings-sidebar .nav-section{
       padding: 0 12px 4px;
-      font-size: 0.6rem;
+      font-size: 0.7rem;
       font-weight: 700;
       text-transform: uppercase;
       letter-spacing: 0.06em;
@@ -63,7 +63,7 @@
       border-radius: 6px;
       cursor: pointer;
       color: var(--text-secondary);
-      font-size: 0.85rem;
+      font-size: 0.95rem;
       font-weight: 500;
       transition: background 0.15s, color 0.15s;
     }
@@ -93,7 +93,7 @@
       margin-left: auto;
       background: #ed4245;
       color: #fff;
-      font-size: 0.6rem;
+      font-size: 0.7rem;
       font-weight: 700;
       padding: 1px 8px;
       border-radius: 10px;
@@ -114,7 +114,7 @@
       border: none;
       background: none;
       color: var(--danger);
-      font-size: 0.85rem;
+      font-size: 0.95rem;
       font-weight: 600;
       font-family: 'Inter', sans-serif;
       cursor: pointer;
@@ -128,14 +128,14 @@
       height: 18px;
     }
 #view-settings .settings-sidebar-bottom .version-text{
-      font-size: 0.6rem;
+      font-size: 0.7rem;
       color: var(--text-muted);
       padding: 8px 12px 4px;
       text-align: center;
     }
 #view-settings .settings-content{
       flex: 1;
-      padding: 40px 48px;
+      padding: 32px 40px 40px;
       overflow-y: auto;
       background: var(--bg-modal);
       transition: background 0.3s ease;
@@ -148,10 +148,10 @@
       border-radius: 4px;
     }
 #view-settings .settings-content .page-title{
-      font-size: 1.4rem;
+      font-size: 1.6rem;
       font-weight: 700;
       color: var(--text-primary);
-      margin-bottom: 24px;
+      margin-bottom: 32px;
       transition: color 0.3s ease;
     }
 #view-settings .back-btn{
@@ -162,7 +162,7 @@
       border: none;
       color: var(--text-muted);
       cursor: pointer;
-      font-size: 0.85rem;
+      font-size: 1.05rem;
       font-weight: 500;
       font-family: 'Inter', sans-serif;
       padding: 4px 0;
@@ -187,11 +187,11 @@
       max-width: 720px;
     }
 #view-settings .profile-edit-section{
-      margin-bottom: 28px;
+      margin-bottom: 36px;
     }
 #view-settings .profile-edit-section label{
       display: block;
-      font-size: 0.75rem;
+      font-size: 0.95rem;
       font-weight: 700;
       color: var(--text-muted);
       text-transform: uppercase;
@@ -285,7 +285,7 @@
       border-radius: 6px;
       color: var(--text-secondary);
       padding: 6px 14px;
-      font-size: 0.8rem;
+      font-size: 1rem;
       font-weight: 500;
       font-family: 'Inter', sans-serif;
       cursor: pointer;
@@ -307,7 +307,7 @@
       border-radius: var(--radius);
       padding: 10px 14px;
       color: var(--text-primary);
-      font-size: 0.95rem;
+      font-size: 1.15rem;
       font-family: 'Inter', sans-serif;
       outline: none;
       transition: border-color 0.2s;
@@ -321,7 +321,7 @@
     }
 #view-settings .character-counter{
       text-align: right;
-      font-size: 0.7rem;
+      font-size: 0.9rem;
       color: var(--text-muted);
       margin-top: 4px;
     }
@@ -331,7 +331,7 @@
       border-radius: var(--radius);
       padding: 12px 16px;
       color: var(--text-secondary);
-      font-size: 0.85rem;
+      font-size: 1.05rem;
     }
 #view-settings .username-hint a{
       color: var(--accent);
@@ -374,14 +374,14 @@
       height: 18px;
     }
 #view-settings .account-field .af-label{
-      font-size: 0.75rem;
+      font-size: 0.95rem;
       color: var(--text-muted);
       font-weight: 500;
       min-width: 60px;
     }
 #view-settings .account-field .af-value{
       flex: 1;
-      font-size: 0.9rem;
+      font-size: 1.1rem;
       color: var(--text-primary);
       transition: color 0.3s ease;
     }
@@ -406,31 +406,31 @@
       height: 16px;
     }
 #view-settings .settings-section{
-      margin-top: 32px;
+      margin-top: 44px;
     }
 #view-settings .settings-section .section-title{
-      font-size: 1rem;
+      font-size: 1.2rem;
       font-weight: 700;
       color: var(--text-primary);
       margin-bottom: 4px;
       transition: color 0.3s ease;
     }
 #view-settings .settings-section .section-desc{
-      font-size: 0.8rem;
+      font-size: 1rem;
       color: var(--text-muted);
-      margin-bottom: 16px;
+      margin-bottom: 22px;
     }
 #view-settings .twofa-grid{
       display: grid;
       grid-template-columns: 1fr 1fr;
-      gap: 12px;
+      gap: 16px;
       margin-bottom: 12px;
     }
 #view-settings .twofa-card{
       background: var(--bg-modal-card);
       border: 1px solid var(--border-color);
       border-radius: var(--radius);
-      padding: 16px 20px;
+      padding: 20px 24px;
       cursor: pointer;
       transition: background 0.15s, border-color 0.15s;
       display: flex;
@@ -456,13 +456,13 @@
       flex: 1;
     }
 #view-settings .twofa-card .tc-info .tc-title{
-      font-size: 0.9rem;
+      font-size: 1.1rem;
       font-weight: 600;
       color: var(--text-primary);
       transition: color 0.3s ease;
     }
 #view-settings .twofa-card .tc-info .tc-desc{
-      font-size: 0.75rem;
+      font-size: 0.95rem;
       color: var(--text-muted);
     }
 #view-settings .twofa-card .tc-chevron{
@@ -481,7 +481,7 @@
       align-items: center;
       gap: 12px;
       color: var(--danger);
-      font-size: 0.85rem;
+      font-size: 1.05rem;
       font-weight: 500;
     }
 #view-settings .warning-banner svg{
@@ -492,14 +492,14 @@
 #view-settings .account-mgmt-grid{
       display: grid;
       grid-template-columns: 1fr 1fr;
-      gap: 12px;
+      gap: 16px;
       margin-top: 12px;
     }
 #view-settings .mgmt-card{
       background: var(--bg-modal-card);
       border: 1px solid var(--border-color);
       border-radius: var(--radius);
-      padding: 16px 20px;
+      padding: 20px 24px;
       cursor: pointer;
       transition: background 0.15s, border-color 0.15s;
       display: flex;
@@ -528,13 +528,13 @@
       flex: 1;
     }
 #view-settings .mgmt-card .mc-info .mc-title{
-      font-size: 0.9rem;
+      font-size: 1.1rem;
       font-weight: 600;
       color: var(--text-primary);
       transition: color 0.3s ease;
     }
 #view-settings .mgmt-card .mc-info .mc-desc{
-      font-size: 0.75rem;
+      font-size: 0.95rem;
       color: var(--text-muted);
     }
 #view-settings .mgmt-card .mc-chevron{
@@ -549,9 +549,9 @@
       background: var(--bg-modal-card);
       border: 1px solid var(--border-color);
       border-radius: var(--radius);
-      padding: 14px 20px;
+      padding: 18px 24px;
       color: var(--text-muted);
-      font-size: 0.8rem;
+      font-size: 1rem;
       display: flex;
       align-items: center;
       gap: 10px;
@@ -587,20 +587,20 @@
       transition: background 0.3s ease, border-color 0.3s ease;
     }
 #view-settings .modal h2{
-      font-size: 1.2rem;
+      font-size: 1.4rem;
       font-weight: 700;
       margin-bottom: 6px;
       color: var(--text-primary);
       transition: color 0.3s ease;
     }
 #view-settings .modal p{
-      font-size: 0.85rem;
+      font-size: 1.05rem;
       color: var(--text-muted);
       margin-bottom: 16px;
     }
 #view-settings .modal label{
       display: block;
-      font-size: 0.7rem;
+      font-size: 0.9rem;
       font-weight: 700;
       color: var(--text-muted);
       text-transform: uppercase;
@@ -615,7 +615,7 @@
       border-radius: 8px;
       padding: 10px 14px;
       color: var(--text-primary);
-      font-size: 0.9rem;
+      font-size: 1.1rem;
       outline: none;
       font-family: 'Inter', sans-serif;
       transition: background 0.3s ease, border-color 0.3s ease, color 0.3s ease;
@@ -641,7 +641,7 @@
       padding: 8px 16px;
       border-radius: 6px;
       cursor: pointer;
-      font-size: 0.9rem;
+      font-size: 1.1rem;
       font-weight: 500;
       transition: 0.15s;
     }
@@ -655,7 +655,7 @@
       padding: 8px 20px;
       border-radius: 6px;
       cursor: pointer;
-      font-size: 0.9rem;
+      font-size: 1.1rem;
       font-weight: 600;
       transition: 0.15s;
     }
@@ -974,7 +974,7 @@
     }
 #view-settings .theme-preview-label{
       padding: 8px 12px;
-      font-size: 0.7rem;
+      font-size: 0.9rem;
       font-weight: 600;
       color: var(--text-secondary);
       text-align: center;
@@ -992,7 +992,7 @@
       width: 100%;
       color: var(--text-primary);
       font-family: 'Inter', sans-serif;
-      font-size: 0.9rem;
+      font-size: 1.1rem;
       font-weight: 600;
       cursor: pointer;
       transition: background 0.15s, border-color 0.15s;
@@ -1009,7 +1009,7 @@
 #view-settings .discover-themes-btn span{
       font-weight: 400;
       color: var(--text-muted);
-      font-size: 0.8rem;
+      font-size: 1rem;
       margin-left: auto;
     }
 #view-settings .accent-color-picker{
@@ -1040,7 +1040,7 @@
       display: flex;
       align-items: center;
       justify-content: center;
-      font-size: 1.2rem;
+      font-size: 1.4rem;
       font-weight: 300;
       color: var(--text-muted);
     }
@@ -1069,7 +1069,7 @@
       border-radius: 8px;
       padding: 8px 12px;
       color: var(--text-primary);
-      font-size: 0.85rem;
+      font-size: 1.05rem;
       font-family: 'Inter', sans-serif;
       outline: none;
     }
@@ -1087,7 +1087,7 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
-      padding: 12px 16px;
+      padding: 16px 20px;
       background: var(--bg-modal-card);
       border: 1px solid var(--border-color);
       border-radius: var(--radius);
@@ -1098,14 +1098,14 @@
       flex: 1;
     }
 #view-settings .toggle-label{
-      font-size: 0.9rem;
+      font-size: 1.1rem;
       font-weight: 500;
       color: var(--text-primary);
       margin-bottom: 2px;
       transition: color 0.3s ease;
     }
 #view-settings .toggle-desc{
-      font-size: 0.75rem;
+      font-size: 0.95rem;
       color: var(--text-muted);
     }
 #view-settings .switch{
@@ -1159,7 +1159,7 @@
       border-radius: var(--radius);
       padding: 10px 14px;
       color: var(--text-primary);
-      font-size: 0.9rem;
+      font-size: 1.1rem;
       font-family: 'Inter', sans-serif;
       cursor: pointer;
       outline: none;
@@ -1261,7 +1261,7 @@
   background: var(--bg-secondary, var(--bg-modal));
   border: 1px solid var(--border-color);
   border-radius: 14px;
-  padding: 22px;
+  padding: 28px;
   margin-top: 18px;
 }
 #view-settings .language-settings-header {
@@ -1327,7 +1327,7 @@
   align-items: center;
   gap: 11px;
   min-width: 0;
-  padding: 12px 13px;
+  padding: 14px 16px;
   border: 1px solid var(--border-color);
   border-radius: 10px;
   background: transparent;

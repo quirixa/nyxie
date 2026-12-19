@@ -47,6 +47,22 @@ function resolveReplyTo(msgDb, userDb, roomId, replyToId) {
   };
 }
 
+// Newest message time per room, counting deleted messages too (they stay in
+// the table as tombstones), so deleting a message never reorders the DM list.
+async function getLastActivity(roomIds) {
+  if (!roomIds.length) return {};
+  const msgDb = await getMessageDb();
+  const rows = allMessages(msgDb, `
+    SELECT room_id, MAX(created_at) AS last_at
+    FROM messages
+    WHERE room_id IN (${roomIds.map(() => '?').join(',')})
+    GROUP BY room_id
+  `, roomIds);
+  const map = {};
+  rows.forEach(r => { map[r.room_id] = r.last_at; });
+  return map;
+}
+
 async function getLatestMessages(roomIds) {
   if (!roomIds.length) return {};
   const msgDb = await getMessageDb();
@@ -135,6 +151,14 @@ router.get('/', requireAuth, async (req, res) => {
     room.last_message_user_id = latest ? latest.user_id : null;
     room.last_message_type = latest ? latest.msg_type : null;
     room.last_message_at = latest ? latest.created_at : null;
+  }
+
+  // DMs: most recent conversation first. Based on the newest message in the
+  // room even if it was deleted, falling back to when the DM was created.
+  if (rooms.length && rooms.every(r => r.is_dm)) {
+    const activity = await getLastActivity(roomIds);
+    const key = r => Number(activity[r.id] || r.created_at || 0);
+    rooms.sort((a, b) => key(b) - key(a));
   }
 
   res.json({ rooms });

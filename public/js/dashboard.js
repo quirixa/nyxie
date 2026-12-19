@@ -3641,8 +3641,6 @@ function initDashboardView() {
       applyAvatarDecoration(document.getElementById('user-panel-avatar-decoration'), currentUser.avatar_decoration);
       currentUser.card_decoration = cosmeticId(msg.card_decoration);
       if (msg.profile_effect !== undefined) currentUser.profile_effect = msg.profile_effect ? 1 : 0;
-      if (msg.custom_status !== undefined) currentUser.custom_status = msg.custom_status || null;
-      if (msg.connections !== undefined) currentUser._connections = msg.connections || [];
       try { localStorage.setItem('nyxie_user', JSON.stringify(currentUser)); } catch {}
       const pp = document.getElementById('profile-popout');
       // While the in-place editor is open the card shows the draft, not the
@@ -3651,7 +3649,6 @@ function initDashboardView() {
         applyAvatarDecoration(document.getElementById('pp-avatar-decoration'), currentUser.avatar_decoration);
         applyCardDecoration(pp, currentUser.card_decoration);
         applyProfileEffect(pp, currentUser.profile_effect);
-        renderProfileExtras('pp', currentUser.custom_status, currentUser._connections);
       }
     }
     const up = document.getElementById('user-profile-popout');
@@ -3661,9 +3658,6 @@ function initDashboardView() {
       if (msg.profile_effect !== undefined) {
         applyProfileEffect(up, msg.profile_effect);
         up.dataset.profileEffect = msg.profile_effect ? '1' : '0';
-      }
-      if (msg.custom_status !== undefined || msg.connections !== undefined) {
-        renderProfileExtras('up', msg.custom_status, msg.connections);
       }
     }
   }
@@ -3700,7 +3694,6 @@ function initDashboardView() {
     document.getElementById('up-bio-display').style.display = 'none';
     document.getElementById('up-pronouns-display').style.display = 'none';
     document.getElementById('up-badges-display').style.display = 'none';
-    renderProfileExtras('up', null, []);
     applyAvatarDecoration(document.getElementById('up-avatar-decoration'), 'none');
     applyCardDecoration(popout, 'none');
     applyProfileEffect(popout, false);
@@ -3721,7 +3714,6 @@ function initDashboardView() {
       const pronounsEl = document.getElementById('up-pronouns-display');
       if (user.pronouns) { pronounsEl.textContent = user.pronouns; pronounsEl.style.display = 'inline'; } else { pronounsEl.style.display = 'none'; pronounsEl.textContent = ''; }
       renderProfileBadges(document.getElementById('up-badges-display'), user);
-      renderProfileExtras('up', user.custom_status, user.connections);
       Badges.refresh(user.id); // always current when a profile is opened
       // Cosmetic only — the /api/admin/badges endpoints enforce admin server-side.
       document.getElementById('up-manage-badges-btn').style.display = currentUser.role === 'ADMIN' ? '' : 'none';
@@ -4412,45 +4404,27 @@ function initDashboardView() {
     document.getElementById('pp-avatar-status').className = `pp-avatar-status ${pipClass(curStatus)}`;
     document.getElementById('pp-status-submenu').style.display = 'none';
     document.getElementById('pp-status-menu-row').setAttribute('aria-expanded', 'false');
-    renderProfileExtras('pp', currentUser.custom_status, currentUser._connections);
     renderProfileStats();
   }
-  // Stats row + wallet row in the self popout (fills the card's empty space).
+  // "Member Since" line in the self popout (Discord-style: label + full date).
   function renderProfileStats() {
-    const set = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+    const el = document.getElementById('pp-stat-since');
+    if (!el) return;
     const created = currentUser.created_at;
-    set('pp-stat-since', created ? new Date(created).toLocaleDateString(undefined, { month: 'short', year: 'numeric' }) : '—');
-    set('pp-stat-friends', String((friends || []).length));
-    set('pp-stat-servers', String((servers || []).length));
+    const d = created ? new Date(created) : null;
+    el.textContent = d && !isNaN(d) ? d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : '—';
   }
   function openWalletFromProfile() {
     const pp = document.getElementById('profile-popout');
     if (pp) { pp.style.display = 'none'; pp.classList.remove('pp-open'); }
     navigateTo('wallet');
   }
-  // Custom status line + linked accounts, for both the self popout (prefix
-  // 'pp') and other people's popout (prefix 'up').
-  function renderProfileExtras(prefix, customStatus, connections) {
-    const statusEl = document.getElementById(prefix + '-custom-status');
-    if (statusEl) {
-      if (customStatus) { statusEl.textContent = customStatus; statusEl.style.display = 'block'; }
-      else { statusEl.textContent = ''; statusEl.style.display = 'none'; }
-    }
-    const connEl = document.getElementById(prefix + '-connections');
-    if (connEl) {
-      const list = (Array.isArray(connections) ? connections : []).filter(c => c && typeof c.url === 'string' && /^https:\/\//.test(c.url));
-      connEl.innerHTML = list.map(c => `<a class="pp-conn" href="${escapeHtml(c.url)}" target="_blank" rel="noopener noreferrer nofollow" title="${escapeHtml(c.label)} (not verified)"><span class="pp-conn-label">${escapeHtml(c.label)}</span><span class="pp-conn-handle">${escapeHtml(c.platform === 'website' ? String(c.handle).replace(/^https:\/\//, '').replace(/\/$/, '') : c.handle)}</span></a>`).join('');
-      connEl.style.display = list.length ? 'flex' : 'none';
-    }
-  }
-  // The self popout only knows what currentUser carries; the custom status
-  // and linked accounts come from the profile endpoint, so fetch them when
-  // the popout opens (stale values stay on screen until it answers).
+  // The self popout only knows what currentUser carries; the join date and
+  // wallet balance come from the profile endpoint, so fetch them when the
+  // popout opens (stale values stay on screen until it answers).
   async function loadOwnProfileExtras() {
     const data = await api('GET', `/users/${currentUser.id}`);
     if (!data?.user) return;
-    currentUser.custom_status = data.user.custom_status || null;
-    currentUser._connections = data.user.connections || [];
     if (data.user.created_at) currentUser.created_at = data.user.created_at;
     const pp = document.getElementById('profile-popout');
     if (pp && pp.style.display === 'block') renderProfileStats();
@@ -4460,11 +4434,6 @@ function initDashboardView() {
         if (el && d && d.wallet) el.textContent = d.wallet.balanceDisplay + ' NX';
       }).catch(() => {});
     }
-    // Never repaint underneath an edit in progress.
-    if (pp && pp.style.display === 'block' && !(window.ProfileEditor && ProfileEditor.isEditing())) {
-      renderProfileExtras('pp', currentUser.custom_status, currentUser._connections);
-    }
-    if (window.ProfileEditor) ProfileEditor.onExtrasLoaded();
   }
   function copyUserId(id) {
     navigator.clipboard.writeText(id || currentUser.id).then(() => toast('User ID copied!'));
@@ -4573,7 +4542,6 @@ function initDashboardView() {
   function openEditProfileModal() {
     const modal = document.getElementById('edit-profile-modal');
     modal.style.display = 'flex';
-    document.getElementById('edit-username').value = currentUser.username || '';
     document.getElementById('edit-displayname').value = currentUser.display_name || '';
     document.getElementById('edit-pronouns').value = currentUser.pronouns || '';
     document.getElementById('edit-bio').value = currentUser.bio || '';
@@ -4610,14 +4578,12 @@ function initDashboardView() {
 
   document.getElementById('editProfileForm').addEventListener('submit', async function(e) {
     e.preventDefault();
-    const username = document.getElementById('edit-username').value.trim();
     const display_name = document.getElementById('edit-displayname').value.trim();
     const pronouns = document.getElementById('edit-pronouns').value.trim();
     const bio = document.getElementById('edit-bio').value.trim();
     const current_password = document.getElementById('edit-current-password').value;
     const new_password = document.getElementById('edit-new-password').value;
     const confirm_password = document.getElementById('edit-confirm-password').value;
-    if (!username || username.length < 3 || username.length > 30 || !/^[a-zA-Z0-9_-]+$/.test(username)) { toast('Invalid username'); return; }
     if (display_name && display_name.length > 64) { toast('Display name too long'); return; }
     if (pronouns && pronouns.length > 40) { toast('Pronouns too long (max 40 chars)'); return; }
     if (bio && bio.length > 500) { toast('Bio too long'); return; }
@@ -4625,7 +4591,6 @@ function initDashboardView() {
     if (new_password && new_password.length < 8) { toast('New password must be at least 8 characters'); return; }
     if (new_password && !current_password) { toast('Current password is required to change password'); return; }
     const payload = {};
-    if (username !== currentUser.username) payload.username = username;
     if (display_name !== currentUser.display_name) payload.display_name = display_name;
     if (pronouns !== (currentUser.pronouns || '')) payload.pronouns = pronouns;
     if (bio !== (currentUser.bio || '')) payload.bio = bio;
@@ -4642,7 +4607,6 @@ function initDashboardView() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Update failed');
       if (data.user) {
-        currentUser.username = data.user.username;
         currentUser.display_name = data.user.display_name;
         currentUser.pronouns = data.user.pronouns;
         currentUser.bio = data.user.bio;
@@ -6338,7 +6302,7 @@ function initDashboardView() {
   window.NyxProfileHooks = {
     hashColor, applyAvatarDecoration, applyCardDecoration, applyProfileEffect,
     updateAvatarUI, refreshOwnDisplayNameEverywhere, renderDMList, updateUserPanelStatus,
-    fillProfilePopout, renderProfileExtras, syncAvatarDecoration, cosmeticId,
+    fillProfilePopout, syncAvatarDecoration, cosmeticId,
     refreshBadges: () => { try { Badges.refresh(currentUser.id); } catch (_) {} },
     refreshOwnCards: () => {
       const pp = document.getElementById('profile-popout');
