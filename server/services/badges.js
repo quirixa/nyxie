@@ -63,8 +63,9 @@ const ICON_ATTR_RULES = {
   opacity: v => NUMBER_RE.test(v),
   'fill-opacity': v => NUMBER_RE.test(v),
   'stroke-opacity': v => NUMBER_RE.test(v),
-  fill: v => v === 'none' || v === 'currentColor',
-  stroke: v => v === 'none' || v === 'currentColor',
+  // Colours: keywords or a plain #rgb/#rrggbb value (a hex value can't carry markup).
+  fill: v => v === 'none' || v === 'currentColor' || /^#[0-9a-fA-F]{3}([0-9a-fA-F]{3})?$/.test(v),
+  stroke: v => v === 'none' || v === 'currentColor' || /^#[0-9a-fA-F]{3}([0-9a-fA-F]{3})?$/.test(v),
   'stroke-linecap': v => ['round', 'butt', 'square'].includes(v),
   'stroke-linejoin': v => ['round', 'miter', 'bevel'].includes(v),
 };

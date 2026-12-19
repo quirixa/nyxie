@@ -160,3 +160,32 @@ body.theme-retro .nyx-badge svg:not(.profile-surface *) {
   align-items: center;
   min-height: 20px;
 }
+
+/* ── Self-contained badge artwork ──────────────────────────────────────
+   The current badge icons draw their own charcoal tile, coloured border and
+   filled glyph, so the chip behind them is removed here: no tint, glow,
+   ring or bevel, and the artwork fills the whole badge. */
+.nyx-badge,
+.nyx-badge[data-tier="staff"],
+.nyx-badge[data-tier="special"],
+.nyx-badge[data-tier="common"] {
+  background: none;
+  box-shadow: none;
+  border: 0;
+  border-radius: 0;
+}
+.nyx-badge svg,
+.nyx-badge[data-size="xs"] svg,
+.nyx-badge[data-size="sm"] svg {
+  width: 100%;
+  height: 100%;
+}
+body.theme-retro .nyx-badge:not(.profile-surface *),
+body.theme-retro .nyx-badge[data-tier="staff"]:not(.profile-surface *) {
+  background: none;
+  border: 0;
+}
+body.theme-retro .nyx-badge svg:not(.profile-surface *) {
+  width: 100% !important;
+  height: 100% !important;
+}
